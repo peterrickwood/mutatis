@@ -629,3 +629,23 @@ expectations setting differ (found by comparing the two specifications directly)
 parts marked; parameters side by side with a 90%-interval chart per row; the reported quantities both runs have, overlaid; and
 both log marginal likelihoods, with the caveat about prior widths. It warns when the data differ, and says so when `diff`
 refuses because the two are not versions of one model. Reported quantities also have a tab of their own for a single run.
+
+## Stage 4 (2026-11-28)
+
+**63. The base of the housing expansion is Rees, Smith and Hall (2015) rebuilt in full from its paper (agreed in discussion
+2026-11-28).** The path is: RSH as printed (its Appendix A, with the equations the appendix leaves out filled in from the housing
+model's code and marked as such), then the housing paper's revisions of that base as edits (sticky wages, price indexation, the
+foreign block, the policy rule, interest parity, the productivity process, the current-account ratio, the hours weights), then
+the housing edits, ending at the housing model, which is checked exactly against the imported one. RSH's code is not public and
+its data have been revised, so RSH itself is matched only approximately, against its published estimates; the middle model
+(RSH plus revisions) only against the three-sector impulse responses stored in the housing archive. Alternative: start from the
+housing paper's own three-sector comparison model, which would make the edit list short but skip the published base.
+
+**64. A replacement block keeps the outputs of the block it replaces; its inputs may change (agreed in discussion
+2026-11-28).** `replace_block` used to require identical inputs and outputs. The housing instances of three sector equations
+read things the template does not (the housing stock and a housing-demand shock; a housing investment shock instead of the
+shared one), so they were refused. Now only the outputs must match, so whatever used the old block still finds them; whether
+each input is produced by some block, fed by data or a calendar variable is checked with the rest of the model
+(`mutatis.spec.checks`), so the edit that adds its producer may come before or after the replacement. Alternatives: give
+every sector its own investment shock from the start, tied together, and untie housing's (covers only the shocks, not the
+housing stock); write housing as a separate block outside the sector lists (housing would no longer be one more sector).

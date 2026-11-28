@@ -67,7 +67,7 @@ An **edit** is one entry from a fixed list. Each takes a specification and retur
 | `add_restriction`, `remove_restriction` | a restriction |
 | `add_data`, `remove_data` | a data link |
 | `add_block`, `remove_block` | a block |
-| `replace_block` | a block, by another with the same inputs and outputs |
+| `replace_block` | a block, by another with the same outputs; it may read different inputs, if the model produces them (decision 64) |
 | `replace_equation` | one equation inside a block, keeping the block's inputs and outputs **(Added: MARTIN; agreed)** |
 | `extend_set`, `shrink_set` | the elements of a set **(Added: housing)** |
 | `bind`, `untie` | whether several block instances share one parameter **(Added: housing)** |
@@ -407,7 +407,7 @@ So the expansion, written as edits, looks like this:
 - extend_set: {set: consumed_sectors,                add: [h]}
 - replace_block:
     target: "investment_demand[h]"
-    with: investment_demand_with_housing_in_utility      # same inputs and outputs
+    with: investment_demand_with_housing_in_utility      # same outputs; reads the housing stock and preference shock too
 - untie: {parameter: phik, instance: "investment_supply[h]", new_name: phik_h, prior: "..."}
 - add_block: housing_preference                           # the preference shock and its process
 - add_data: {series: dwelling_investment, observes: "...", error: "..."}
@@ -429,7 +429,7 @@ blocks:
 
 What this case added:
 
-- **Added: block templates run over a set.** Each element gets one instance, and a single instance (`investment_demand[h]`) can be replaced on its own, through the same inputs and outputs as any other block.
+- **Added: block templates run over a set.** Each element gets one instance, and a single instance (`investment_demand[h]`) can be replaced on its own, keeping its outputs like any other block (decision 64: its inputs may change).
 - **Added: `extend_set`.** Adding an element to a set adds an instance of every block that runs over it, and a term to every sum over it. That is most of what "add a housing sector" means in this code.
 - **Added: `bind` and `untie`.** Reno makes non-traded, manufacturing and commodity investment share one adjustment-cost parameter, while housing gets its own. Whether parts of a model share a parameter is itself an assumption, so it should be an edit.
 - **Found: steady-state values computed outside Dynare.** The equations use steady-state values such as `k_h_ss`, which MATLAB code outside Dynare computes. An importer can bring these in as fixed numbers, but then changing a deep parameter would leave them stale. This needs a decision before stage 4.

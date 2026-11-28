@@ -211,7 +211,7 @@ data:
     error: normal(sd=0.1)
 ```
 
-Here `c(+1)` is consumption next period and `E(...)` marks an expectation term. Relaxing the assumption on `beta` means replacing `fixed` with a `prior`. Expanding the household means pointing `household` at a different block with the same inputs and outputs. Allowing for rare large interest-rate surprises means changing one word in `shocks`.
+Here `c(+1)` is consumption next period and `E(...)` marks an expectation term. Relaxing the assumption on `beta` means replacing `fixed` with a `prior`. Expanding the household means pointing `household` at a different block with the same outputs. Allowing for rare large interest-rate surprises means changing one word in `shocks`.
 
 ## Solving
 

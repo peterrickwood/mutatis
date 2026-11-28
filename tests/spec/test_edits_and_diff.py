@@ -8,7 +8,8 @@ from mutatis.spec import edits as e
 from mutatis.spec.checks import check
 from mutatis.spec.diff import diff
 from mutatis.spec.edits import EditError, apply_edits, edit_from_dict
-from mutatis.spec.model import Block, DataLink, Parameter, Restriction
+from mutatis.compile.system import compile_model
+from mutatis.spec.model import Block, DataLink, Parameter, Restriction, Shock
 from mutatis.spec.numbers import find_numbers
 from tests.spec.fixtures import toy
 
@@ -63,11 +64,27 @@ def test_the_housing_style_expansion_is_a_short_list_of_edits():
     assert collapse == before
 
 
-def test_replacing_a_block_must_keep_its_ports():
+def test_replacing_a_block_must_keep_its_outputs():
     with pytest.raises(EditError, match="same outputs"):
         e.ReplaceBlock("investment[m]", Block(inputs=("r",), outputs=("invest[n]",), equations=("invest[n] = r",))).apply(toy("sectors"))
-    with pytest.raises(EditError, match="same inputs"):
-        e.ReplaceBlock("price", Block(outputs=("p",), equations=("p = 1",))).apply(toy("forward_looking"))
+
+
+def test_a_replacement_may_read_inputs_that_the_model_produces():
+    """Decision 65: the housing instance reads total capital and a shock of its own, which the block it replaces did not."""
+    before = toy("sectors")
+    own_shock = Block(outputs=("v",), parameters={"sigma_v": Parameter(fixed=0.5)}, shocks={"w": Shock("normal(0, sigma_v)")},
+                      equations=("v = w",))
+    housing = Block(inputs=("r", "K", "v"), outputs=("invest[h]",), parameters={"phi_h": Parameter(prior="normal(2, 0.5)")},
+                    equations=("invest[h] = -phi_h * r + 0.1 * K(-1) + v",))
+    after = apply_edits(before, [e.ExtendSet("sectors", ("h",)), e.ReplaceBlock("investment[h]", housing), e.AddBlock("housing_shock", own_shock)])
+    assert check(after) == []
+    assert apply_edits(before, diff(before, after)) == after
+    compile_model(after)
+    # Fewer inputs is also allowed: the price no longer reads demand.
+    assert check(e.ReplaceBlock("price", Block(outputs=("p",), equations=("p = 1",))).apply(toy("forward_looking"))) == []
+    # An input that nothing produces is accepted by the edit and reported by the model's checks.
+    dangling = e.ReplaceBlock("investment[h]", housing).apply(e.ExtendSet("sectors", ("h",)).apply(before))
+    assert [f.where for f in check(dangling)] == ["blocks.investment[h].inputs"]
 
 
 def test_name_number():

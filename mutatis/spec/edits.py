@@ -2,7 +2,7 @@
 
 Each edit is a pure function from model to model (`apply`), and is plain data that can be written out (`to_dict`) and read back
 (`edit_from_dict`). An edit checks only its own preconditions (that its target exists, that a replacement block has the same
-ports); whether the whole model still makes sense is for `mutatis.spec.checks`.
+outputs); whether the whole model still makes sense is for `mutatis.spec.checks`.
 
 In YAML an edit list looks like:
 
@@ -288,7 +288,11 @@ class RemoveBlock(Edit):
 
 @dataclass(frozen=True)
 class ReplaceBlock(Edit):
-    """Replace a block, or one instance of a template block ("name[element]"), by one with the same inputs and outputs."""
+    """Replace a block, or one instance of a template block ("name[element]"), by one with the same outputs.
+
+    The replacement may read inputs the old block did not, or stop reading some (decision 64): whatever is downstream still finds
+    every output it used. Whether each new input is produced by some block, fed by data or a calendar variable is checked with
+    the rest of the model (`mutatis.spec.checks`), so the edit that adds its producer may come before or after this one."""
 
     op: ClassVar[str] = "replace_block"
     target: str
@@ -298,10 +302,10 @@ class ReplaceBlock(Edit):
         name, element = _instance(self.target)
         old = _block(model, name)
         if element is None:
-            _same_ports(self.target, old, self.block, {})
+            _same_outputs(self.target, old, self.block, {})
             return _with_block(model, name, replace(self.block, over=old.over))
         _require_template_element(model, f"{name}.x", element)
-        _same_ports(self.target, old, self.block, {old.over[0]: element})
+        _same_outputs(self.target, old, self.block, {old.over[0]: element})
         return _with_block(model, name, replace(old, overrides={**old.overrides, element: self.block}))
 
 
@@ -327,7 +331,7 @@ def _instance(target: str) -> tuple[str, str | None]:
     return name, (items[0] if items else None)
 
 
-def _same_ports(target, old: Block, new: Block, substitute: dict[str, str]):
+def _same_outputs(target, old: Block, new: Block, substitute: dict[str, str]):
     def resolved(ports):
         out = set()
         for reference in ports:
@@ -335,10 +339,9 @@ def _same_ports(target, old: Block, new: Block, substitute: dict[str, str]):
             out.add((name, tuple(substitute.get(i, i) for i in items)))
         return out
 
-    for side in ("inputs", "outputs"):
-        if resolved(getattr(old, side)) != resolved(getattr(new, side)):
-            raise EditError(f"replace_block: {target!r} must keep the same {side}: {sorted(getattr(old, side))} "
-                            f"(with {substitute or 'no substitution'}) versus {sorted(getattr(new, side))}")
+    if resolved(old.outputs) != resolved(new.outputs):
+        raise EditError(f"replace_block: {target!r} must keep the same outputs: {sorted(old.outputs)} "
+                        f"(with {substitute or 'no substitution'}) versus {sorted(new.outputs)}")
 
 
 # Sets ------------------------------------------------------------------------------------------------------------------------

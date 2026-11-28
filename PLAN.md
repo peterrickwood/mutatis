@@ -68,7 +68,7 @@ Two contracts sit in the middle. Everything else is on one side or the other.
 |---|---|
 | **Specification** | Pure data: blocks, each with ports (the variables it takes in and gives out), parameters, shocks and equations or a named JAX function; data links; restrictions; the expectations setting. The internal data structure is the real model. YAML is the first way to write one; a Python interface can follow. No JAX in this layer |
 | **Equation** | A syntax tree with time shifts and explicit "expected value of" nodes |
-| **Edit** | One of a fixed list of pure functions from specification to specification: set a prior, fix or free a parameter, set a shock's distribution, set the expectations setting, add a restriction, add a data link, add, remove or replace a block, replace one equation inside a block. A block may only be replaced by one with matching ports. A version is a specification; the difference between two versions is a list of edits |
+| **Edit** | One of a fixed list of pure functions from specification to specification: set a prior, fix or free a parameter, set a shock's distribution, set the expectations setting, add a restriction, add a data link, add, remove or replace a block, replace one equation inside a block. A block may only be replaced by one with the same outputs; it may read different inputs, if the model produces them. A version is a specification; the difference between two versions is a list of edits |
 | **Expectation scheme** | A rewrite of the equation system. Rule-of-thumb replaces each "expected value" node with an expression in past values; discounted scales it; rational leaves it. What is left decides whether a solve is needed |
 | **Solver** | Turns an equation system and parameter values into a solved model. Kinds: none needed, resting point (steady state), linear forward-looking, whole path. Reports failure (no stable solution, or many) as a status, never by crashing |
 | **Solved model** (contract 1) | Can give the starting state, step the state forward given shocks and any outside variables, and say what would be observed. May also declare optional abilities: "I am linear with bell-curve shocks, here are my matrices"; "I can recover the shocks from observed values"; "I can solve a path with some variables held at given values" |
@@ -208,7 +208,7 @@ Run first, before building: compare the base model's printed equations (RDP 2015
 
 Accepted when: both published models are reproduced and the step from one to the other is a list of edits.
 
-**Status (2026-11-27): the gate has been run and the housing model imported; the rest waits on three decisions.**
+**Status (2026-11-28): the gate has been run, the housing model imported, and the three decisions taken; the calibration waits on a finding (below).**
 - The gate (`docs/design/stage4-gate.md`): of the base paper's 45 printed model equations, 24 are unchanged in the housing
   model's code, 2 differ only by misprints in the paper, 6 gain housing terms, 11 changed for reasons that have nothing to do
   with housing, and 3 changed only in ways that do nothing at the published values. The 11 are revisions of the base that came
@@ -219,11 +219,15 @@ Accepted when: both published models are reproduced and the step from one to the
   for it (moderate to high confidence). The base paper's appendix also leaves out at least six equations of its model.
 - Done: the housing model imported from the authors' own Dynare code, its log-likelihood and log prior density equal to
   Dynare's at the published posterior mode (decision 54).
-- To decide before going on: (1) which base model to reproduce, and so what the edit list goes between; (2) whether the steady
-  state and calibration targets become part of a specification (adding housing moves dozens of computed coefficients
-  throughout the model; as plain numbers, the expansion must overwrite them all); (3) how a block replacement may take inputs
-  the block it replaces did not have (the housing instances need extra inputs and their own shock, which `replace_block`
-  refuses).
+- Decided 2026-11-28: the base is RSH rebuilt in full from its paper, then the housing paper's revisions as edits, then the
+  housing edits (decision 63); a replacement block keeps its outputs but may read different inputs (decision 64, built);
+  calibration targets go into the specification and are solved inside the model at each draw, with a setting to hold them at
+  the authors' values (agreed, not built).
+- Found while starting on the calibration (`docs/design/stage4-gate.md`, Section 6.3): the housing model's steady-state system
+  has no exact solution. Its 38 equations have 37 effective unknowns, and the authors' stored values are their solver's
+  least-squares compromise, which misses the housing sector's conditions by large relative amounts. Solving it exactly needs a
+  modelling choice (the only one-parameter fix found moves the housing-utility weight from 0.3 to 0.108 and lowers the
+  log-likelihood at the published mode by 94). How the calibration building block should treat this waits on discussion.
 
 ### Stage 5: a block estimated from microdata (demonstration 4)
 

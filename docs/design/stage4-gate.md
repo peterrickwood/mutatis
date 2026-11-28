@@ -492,6 +492,26 @@ This does not show that ports are insufficient. It shows that the gate's single 
   determined. Dynare 6.5 found Al = 16.54 where the stored run (and Reno Table 1, "A_H = 4.4177") has 4.4177. The
   products agree to 2e-8 and every model coefficient is unaffected. The other steady-state values agree with the
   stored ones to 5e-8 (solver tolerance 1e-6), and Octave warns "matrix singular to machine precision".
+- **Added 2026-11-28: the system has no exact solution, so the stored steady state is a least-squares compromise.** Because
+  only the products Al·xi_l_j matter, there are 37 effective unknowns for 38 equations. The authors' solver
+  (Levenberg-Marquardt, `LMFsolve`) stops at the point that minimises the sum of squared residuals (1.38e-4); the largest
+  residual is 8.1e-3. Checked three ways: the authors' own function, run in Octave at their stored values, gives these
+  residuals, and their solver from its own start (all ones) stops at the same point (largest residual 8.1e-3; values within
+  about 1e-8 of the stored ones, Al aside); our transcription gives the same residuals row by row; and a tight least-squares
+  solve with Al fixed converges there, with the Jacobian of full rank at the minimum (smallest singular value 4.8e-3), so it
+  is a true minimum, not a stalled search. Using our least-squares solution instead of the stored values changes the
+  log-likelihood at the mode by 3.7e-6.
+  - The misses are large in relative terms, all in the housing sector: at the stored point the wage implied by housing
+    firms' choice of labour against capital is 6.6 times the wage implied by their pricing and by labour supply (1.64), and
+    the housing rental-rate condition is off by 22% of the rental rate. Elsewhere: hours sum to 0.333281, not 1/3.
+  - A likely cause (moderate confidence, from the code's comments): the base model's version of this file solved for the
+    non-traded depreciation rate with xi_n = 1 (`%delta_n = x(jj)`, `%xi_n = 1;`); the housing version fixed the depreciation
+    rates and added xi_n "in place of delta_n". With η = σ that new unknown duplicates Al. The investment-share target still
+    uses delta_n for every sector, a remnant of that version.
+  - Freeing one calibrated parameter instead (Al fixed): only Ah gives an exact solution, at Ah = 0.108 instead of 0.3; the
+    housing steady-state values move by 30 to 64%, and the log-likelihood at the published mode falls by 94. Freeing delta_n,
+    delta_m, delta_z, delta_h or zeta leaves residuals of 5e-3 to 7.5e-3 with absurd values; alpha_k_h and abar_h reach
+    near-solutions only at absurd values (1.26, 9232).
 
 ### 6.4 Observables, measurement errors, shocks
 - **varobs: 26**. 22 domestic: gdp_growth, c_growth, inve_growth, g_growth, infl_obs, r_obs, infl_n_obs,
