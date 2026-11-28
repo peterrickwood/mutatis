@@ -31,12 +31,13 @@ def check(model: Model) -> list[Finding]:
     for name, text in model.calendar.items():
         findings += _parses(f"calendar.{name}", text)
     findings += _parameters("parameters", model.parameters, model)
-    produced, findings_produced = _produced(model)
-    findings += findings_produced
+    produced, findings_produced = _produced(model, calibration=False)
+    derived, findings_derived = _produced(model, calibration=True)
+    findings += findings_produced + findings_derived + _derived_names(model, produced, derived)
     fed = {variable for series, link in model.data.items() if link.feeds for variable in _expand(link.feeds, model, {})}
     for name, block in model.blocks.items():
-        findings += _block(name, block, model, produced, fed)
-    findings += _data(model, produced, fed)
+        findings += _block(name, block, model, derived if block.calibration else produced, set() if block.calibration else fed, derived)
+    findings += _data(model, produced, fed, derived)
     for name, restriction in model.restrictions.items():
         findings += _parses(f"restrictions.{name}.quantity", restriction.quantity)
         findings += _parses(f"restrictions.{name}.require", "_ " + restriction.require)
@@ -108,10 +109,19 @@ def instances(name: str, block: Block, model: Model):
         yield f"{name}[{element}]", block.overrides.get(element, block), {index: element}
 
 
-def _produced(model: Model):
+def derived_names(model: Model) -> set[str]:
+    """The names of the parameters that calibration blocks compute."""
+    return {port(o)[0] for name, block in model.blocks.items() if block.calibration
+            for _, instance, _ in instances(name, block, model) for o in instance.outputs}
+
+
+def _produced(model: Model, calibration: bool):
+    """What the blocks of one kind produce: variables (ordinary blocks) or computed parameters (calibration blocks)."""
     produced: dict[tuple[str, tuple[str, ...]], str] = {}
     findings = []
     for name, block in model.blocks.items():
+        if block.calibration != calibration:
+            continue
         if block.over is not None and block.over[1] not in model.sets:
             findings.append(Finding(f"blocks.{name}", f"template over unknown set {block.over[1]!r}"))
             continue
@@ -129,14 +139,31 @@ def _produced(model: Model):
     return produced, findings
 
 
+def _derived_names(model: Model, produced, derived) -> list[Finding]:
+    findings = []
+    variables = {name for name, _ in produced}
+    for name in sorted({name for name, _ in derived}):
+        where = f"blocks.{derived[next(v for v in derived if v[0] == name)]}.outputs"
+        if name in model.parameters:
+            findings.append(Finding(where, f"{name!r} is computed by a calibration block and also a model-level parameter"))
+        if name in variables:
+            findings.append(Finding(where, f"{name!r} is computed by a calibration block and also a variable"))
+    return findings
+
+
 def _show(variable) -> str:
     name, items = variable
     return f"{name}[{', '.join(items)}]" if items else name
 
 
-def _block(name: str, block: Block, model: Model, produced, fed) -> list[Finding]:
+def _block(name: str, block: Block, model: Model, produced, fed, derived) -> list[Finding]:
+    """`produced`: what this block's inputs may come from (variables for an ordinary block, computed parameters for a
+    calibration block); `derived`: every computed parameter, which any block may use by name."""
     where = f"blocks.{name}"
     findings = _parameters(f"{where}.parameters", block.parameters, model)
+    for element, override in block.overrides.items():
+        if override.calibration != block.calibration:
+            findings.append(Finding(f"{where}.overrides.{element}", "an instance must be a calibration block exactly when its template is"))
     for shock_name, shock in block.shocks.items():
         findings += _distribution(f"{where}.shocks.{shock_name}", shock.distribution)
     for variable, text in block.initial.items():
@@ -167,16 +194,45 @@ def _block(name: str, block: Block, model: Model, produced, fed) -> list[Finding
                 findings.append(Finding(f"{label}.inputs", str(error)))
                 continue
             for variable in needed:
-                if variable not in produced and variable not in fed and variable[0] not in model.calendar:
+                if block.calibration:
+                    if variable not in produced:
+                        findings.append(Finding(f"{label}.inputs", f"{_show(variable)} is not an output of any calibration block"))
+                elif variable not in produced and variable not in fed and variable[0] not in model.calendar:
                     findings.append(Finding(f"{label}.inputs", f"{_show(variable)} is not an output of any block, fed by any data series, or a calendar variable"))
-        findings += _names(label, instance, block, model)
+        findings += _names(label, instance, block, model, {name for name, _ in derived})
+        if block.calibration:
+            findings += _long_run(label, instance)
     return findings
 
 
-def _names(where: str, instance: Block, template: Block, model: Model) -> list[Finding]:
-    """Every name in the equations and definitions refers to a port, parameter, shock, definition, set, element or calendar variable."""
+def _long_run(where: str, instance: Block) -> list[Finding]:
+    """A calibration block's equations and definitions hold in the long run: no time shifts, differences or expectations."""
+    findings = []
+    texts = [(f"{where}.equations[{i}]", text) for i, text in enumerate(instance.equations)]
+    texts += [(f"{where}.definitions.{name}", text) for name, text in instance.definitions.items()]
+    for place, text in texts:
+        try:
+            expr = parse_expression(text)
+        except ParseError:
+            continue  # reported by _names
+        if _dynamic(expr):
+            findings.append(Finding(place, "a calibration block holds in the long run: no time shifts, differences (d) or expectations (E)"))
+    return findings
+
+
+def _dynamic(expr: Expr) -> bool:
+    if isinstance(expr, Shift) or (isinstance(expr, Call) and expr.func in ("E", "d")):
+        return True
+    children = [getattr(expr, f) for f in ("operand", "left", "right", "base", "body") if isinstance(getattr(expr, f, None), Expr)]
+    children += [*getattr(expr, "args", ()), *(v for _, v in getattr(expr, "kwargs", ())), *getattr(expr, "items", ())]
+    return any(_dynamic(c) for c in children if isinstance(c, Expr))
+
+
+def _names(where: str, instance: Block, template: Block, model: Model, derived: set[str]) -> list[Finding]:
+    """Every name in the equations and definitions refers to a port, parameter (including one a calibration block computes),
+    shock, definition, set, element or calendar variable."""
     allowed = {port(r)[0] for r in (*instance.inputs, *instance.outputs)}
-    allowed |= set(instance.parameters) | set(template.parameters) | set(instance.shocks) | set(instance.definitions) | set(model.parameters)
+    allowed |= set(instance.parameters) | set(template.parameters) | set(instance.shocks) | set(instance.definitions) | set(model.parameters) | derived
     allowed |= set(model.sets) | {str(x) for values in model.sets.values() for x in values} | set(model.calendar)
     if template.over is not None:
         allowed.add(template.over[0])
@@ -214,7 +270,7 @@ def _free_names(expr: Expr, bound: frozenset = frozenset()) -> set[str]:
     return set().union(*(_free_names(c, bound) for c in children))
 
 
-def _data(model: Model, produced, fed) -> list[Finding]:
+def _data(model: Model, produced, fed, derived) -> list[Finding]:
     findings = []
     variables = {name for name, _ in produced} | {name for name, _ in fed}
     for series, link in model.data.items():
@@ -232,7 +288,7 @@ def _data(model: Model, produced, fed) -> list[Finding]:
             except ParseError as error:
                 findings.append(Finding(f"{where}.observes", str(error)))
                 continue
-            allowed = variables | set(link.parameters) | set(model.parameters) | set(model.sets) | {str(x) for v in model.sets.values() for x in v}
+            allowed = variables | set(link.parameters) | set(model.parameters) | {name for name, _ in derived} | set(model.sets) | {str(x) for v in model.sets.values() for x in v}
             for name in sorted(_free_names(expr) - allowed):
                 findings.append(Finding(f"{where}.observes", f"{name!r} is not a model variable"))
     return findings

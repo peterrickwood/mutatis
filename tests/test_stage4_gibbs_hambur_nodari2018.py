@@ -6,6 +6,11 @@ Run: .venv/bin/python -m pytest -m slow -s tests/test_stage4_gibbs_hambur_nodari
 
 - Every fixed parameter value worked out from the file equals the one the authors' run stored.
 - At the authors' stored posterior mode, the log-likelihood and the log prior density equal Dynare's (reference/likelihood.csv).
+- The same model written by hand as blocks (demos/gibbs_hambur_nodari2018/model.yaml), with its calibration blocks replaced by the
+  authors' stored steady-state values, gives the same log-likelihood and log prior density at the mode.
+- With its own calibration (an exact solution, the housing-utility weight solved for), the hand-written model's log-likelihood at
+  the mode equals the imported model's with the same steady-state values put in its place: two independent transcriptions of the
+  dynamics agree away from the authors' numbers too.
 """
 
 import csv
@@ -20,6 +25,10 @@ import pytest
 import yaml
 
 from mutatis.measure.manifest import fetch, load_manifest
+from mutatis.solve.calibration import complete_parameters
+from mutatis.spec import edits as e
+from mutatis.spec.model import Parameter
+from mutatis.spec.yaml_io import load_model
 from mutatis.versions.pipeline import prepare
 
 pytestmark = pytest.mark.slow
@@ -71,3 +80,118 @@ def test_likelihood_and_prior_at_the_mode_equal_dynares(imported):
     print(f"\n   log likelihood {likelihood:.10f} against Dynare's {reference['log_likelihood']:.10f}; log prior {prior:.10f} against {reference['log_prior_density']:.10f}")
     np.testing.assert_allclose(likelihood, reference["log_likelihood"], rtol=1e-12)
     np.testing.assert_allclose(prior, reference["log_prior_density"], rtol=1e-12)
+
+
+# --- The hand-written model ----------------------------------------------------------------------------------------------------
+
+PRODUCTION, PRICED = "nmzh", "nmh"
+# The hand-written model's computed long-run values, in the authors' names: vectors over the sectors, then single values.
+STEADY_VECTORS = {"xi_l": ("xi_l_{}", PRODUCTION), "h_ss": ("h_{}_ss", PRODUCTION), "y_va_ss": ("y_va_{}_ss", PRODUCTION), "y_ss": ("y_{}_ss", PRODUCTION),
+                  "z_ss": ("z_{}_ss", PRODUCTION), "p_ss": ("p_{}_ss", PRODUCTION), "inve_ss": ("inve_{}_ss", PRODUCTION), "omega": ("omega_{}", PRICED)}
+STEADY_SCALARS = {"labour_ss": "h_ss", "total_hours_ss": "total_hours_ss", "gdp_ss": "y_va_ss", "z_x_ss": "z_x_ss", "dfd_ss": "dfd_ss", "y_nva_ss": "y_nva_ss",
+                  "p_f_ss": "p_f_ss", "y_d_m_ss": "y_d_m_ss", "y_x_m_ss": "y_x_m_ss", "investment_ss": "inve_ss", "c_ss": "c_ss", "g_ss": "g_ss",
+                  "q_ss": "q_ss", "y_f_ss": "y_f_ss", "k_h_ss": "k_h_ss", "lambda_ss": "lambda_ss", "p_z_ss": "p_z_ss", "omega_f": "omega_f",
+                  "beta": "beta", "Ah": "Ah"}
+
+
+def _in_authors_names(values: dict) -> dict:
+    out = {source: float(values[name]) for name, source in STEADY_SCALARS.items()}
+    for name, (pattern, elements) in STEADY_VECTORS.items():
+        out.update({pattern.format(j): float(v) for j, v in zip(elements, np.ravel(np.asarray(values[name])))})
+    return out
+
+
+def _mode_in_our_names(mode_file) -> dict:
+    from io import BytesIO
+
+    from scipy.io import loadmat
+
+    mode = loadmat(BytesIO(mode_file), squeeze_me=True)
+    m = dict(zip((str(n).strip() for n in mode["parameter_names"]), (float(x) for x in mode["xparam1"])))
+    vector = lambda pattern, elements: [m[pattern.format(j)] for j in elements]   # noqa: E731
+    values = {"rho_a": vector("rho_a_{}", PRODUCTION), "sd_a": vector("eps_a_{}", PRODUCTION), "slope_pi_w": vector("slope_pi_w_{}", PRODUCTION),
+              "chi_w": vector("chi_w_{}", PRODUCTION), "sd_ws": vector("eps_ws_{}", PRODUCTION), "chi": vector("chi_{}", PRICED), "sd_e": vector("eps_e_{}", PRICED),
+              "investment_supply.phik[h]": m["phik_h"], "investment_demand[h].bH": m["bH"], "pricing.slope_pi": m["slope_pi_n"],
+              "pricing.slope_pi[m]": m["slope_pi_m"], "pricing.slope_pi[h]": m["slope_pi_h"], "housing_shocks.rho_upsilon_h": m["rho_upsilon_h"],
+              "housing_shocks.sd_upsilon_h": m["eps_upsilon_h"], "housing_shocks.rho_xi_house": m["rho_xi_house"], "housing_shocks.sd_xi_house": m["eps_xi_house"]}
+    same = {"b": "b", "rho_g": "rho_g", "sd_g": "eps_g", "rho_xi_c": "rho_xi_c", "sd_xi_c": "eps_xi_c", "rho_xi_h": "rho_xi_h", "sd_xi_h": "eps_xi_h",
+            "rho_upsilon": "rho_upsilon", "sd_upsilon": "eps_upsilon", "rho_psi": "rho_psi", "sd_psi": "eps_psi", "slope_pi_f": "slope_pi_f", "chi_f": "chi_f",
+            "sd_e_f": "eps_e_f", "slope_pi_m_star": "slope_pi_m_star", "chi_m_star": "chi_m_star", "sd_e_m_star": "eps_e_m_star", "phitilde": "phitilde",
+            "rho_r": "rho_r", "rho_pi": "rho_pi", "rho_deltay": "rho_deltay", "rho_q": "rho_q", "sd_r": "eps_r"}
+    values.update({ours: m[theirs] for ours, theirs in same.items()})
+    return {k: jnp.asarray(v, dtype=float) for k, v in values.items()}
+
+
+def _with_steady_state(model, values: dict):
+    """The model with its calibration blocks replaced by fixed long-run values (given in the hand-written model's names)."""
+    edits = [e.RemoveBlock(name) for name, block in model.blocks.items() if block.calibration]
+    edits += [e.AddParameter(name, Parameter(fixed=np.asarray(values[name]).tolist(), shape=("production",) if STEADY_VECTORS.get(name, ("", ""))[1] == PRODUCTION
+                                             else ("priced",) if name in STEADY_VECTORS else ())) for name in (*STEADY_VECTORS, *STEADY_SCALARS)]
+    return e.apply_edits(model, edits)
+
+
+@pytest.fixture(scope="module")
+def hand_written(imported):
+    _, stored, mode_file = imported
+    model = load_model((DEMO / "model.yaml").read_text())
+    authors = {name: [stored[pattern.format(j)] for j in elements] for name, (pattern, elements) in STEADY_VECTORS.items()}
+    authors.update({name: stored[source] for name, source in STEADY_SCALARS.items()})
+    return model, authors, _mode_in_our_names(mode_file)
+
+
+def _densities(model, values):
+    problem = prepare(model, load_manifest(DEMO / "data.yaml"))
+    assert {u.name for u in problem.parameter_unknowns} == set(values)
+    params = {**problem.layout.fixed, **values}
+    prior = sum(float(jnp.sum(u.prior.build(params).log_prob(values[u.name]))) for u in problem.parameter_unknowns)
+    return problem, float(problem.log_likelihood(problem.layout.unconstrain(values))), prior
+
+
+def test_hand_written_model_with_the_authors_steady_state_equals_dynare(hand_written):
+    model, authors, mode = hand_written
+    _, likelihood, prior = _densities(_with_steady_state(model, authors), mode)
+    with open(DEMO / "reference" / "likelihood.csv") as handle:
+        reference = {row["quantity"]: float(row["value"]) for row in csv.DictReader(handle)}
+    print(f"\n   hand-written: log likelihood {likelihood:.10f} against Dynare's {reference['log_likelihood']:.10f}; log prior {prior:.10f} against {reference['log_prior_density']:.10f}")
+    np.testing.assert_allclose(likelihood, reference["log_likelihood"], rtol=1e-12)
+    np.testing.assert_allclose(prior, reference["log_prior_density"], rtol=1e-12)
+
+
+def test_with_its_own_calibration_the_hand_written_model_agrees_with_the_imported_one(imported, hand_written):
+    from mutatis.io.dynare import import_dynare_source
+
+    model, _, mode = hand_written
+    problem, likelihood, _ = _densities(model, mode)
+    computed, status = complete_parameters(problem.system, {**problem.layout.fixed, **mode})
+    assert int(status) == 0
+    # The housing-utility weight that makes the authors' system exactly solvable (docs/design/stage4-gate.md, Section 6.3).
+    np.testing.assert_allclose(computed["Ah"], 0.10770032090958538, rtol=1e-9)
+    # The imported model, with the same long-run values in place of the authors' stored ones.
+    their_model, stored, _ = imported
+    replaced = _in_authors_names(computed)
+    their_model = e.apply_edits(their_model, [e.SetPrior(name, fixed=value) for name, value in replaced.items()])
+    their_problem = prepare(their_model, load_manifest(DEMO / "data.yaml"))
+    their_values = {f"stderr_{k}" if f"stderr_{k}" in their_model.parameters else k: v for k, v in _authors_mode(imported).items()}
+    theirs = float(their_problem.log_likelihood(their_problem.layout.unconstrain(their_values)))
+    print(f"\n   own calibration (Ah = {float(computed['Ah']):.6f}): hand-written {likelihood:.10f}, imported {theirs:.10f}")
+    np.testing.assert_allclose(likelihood, theirs, rtol=1e-12)
+    # Releasing habit from its calibrated value (0.8) re-solves the long run at the estimated habit (0.90 at the mode), and changes
+    # nothing the dynamics use: with every target met exactly, habit moves only the scale of marginal utility in the long run, which
+    # the housing-utility weight and the labour weights absorb (the dynamics use only combinations such as Ah / (k_h_ss lambda_ss)).
+    # So the authors' holding habit at 0.8 for the steady state matters only because their steady state misses its targets.
+    released = e.RemoveParameter("aggregates_ss.b").apply(model)
+    problem_released, again, _ = _densities(released, mode)
+    moved, _ = complete_parameters(problem_released.system, {**problem_released.layout.fixed, **mode})
+    print(f"   habit released from 0.8 to the mode's {float(mode['b']):.4f}: log likelihood {again:.10f}; lambda_ss {float(computed['lambda_ss']):.6f} -> "
+          f"{float(moved['lambda_ss']):.6f}, Ah {float(computed['Ah']):.6f} -> {float(moved['Ah']):.6f}")
+    assert abs(float(moved["lambda_ss"]) / float(computed["lambda_ss"]) - 1) > 1e-3   # the long run did move
+    np.testing.assert_allclose(again, likelihood, rtol=1e-12)
+
+
+def _authors_mode(imported) -> dict:
+    from io import BytesIO
+
+    from scipy.io import loadmat
+
+    mode = loadmat(BytesIO(imported[2]), squeeze_me=True)
+    return {str(n).strip(): jnp.asarray(float(x)) for n, x in zip(mode["parameter_names"], mode["xparam1"])}

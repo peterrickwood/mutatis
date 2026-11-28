@@ -99,7 +99,7 @@ def _block(name: str, old: Block, new: Block) -> list[e.Edit]:
     same_structure = (all(getattr(old, f) == getattr(new, f) for f in structure)
                       and {k: s.shape for k, s in old.shocks.items()} == {k: s.shape for k, s in new.shocks.items()}
                       and len(old.equations) == len(new.equations))
-    if old.over != new.over or (old.inputs, old.outputs) != (new.inputs, new.outputs):
+    if old.over != new.over or (old.inputs, old.outputs) != (new.inputs, new.outputs) or old.calibration != new.calibration:
         return [e.RemoveBlock(name), e.AddBlock(name, new)]
     if not same_structure:
         return [e.ReplaceBlock(name, replace(new, overrides={}, over=None))] + _overrides(name, replace(old, overrides={}), new)

@@ -30,6 +30,7 @@ from mutatis.numerics.kalman import stationary_covariance
 from mutatis.numerics.linear_re import solve_backward, solve_forward_looking
 from mutatis.numerics.rootfind import find_root
 from mutatis.numerics.status import Status
+from mutatis.solve.calibration import complete_parameters
 from mutatis.solve.contract import GaussianNoise, LinearForm, SolvedModel
 
 
@@ -154,8 +155,10 @@ def steady_state(system: System, params: dict) -> tuple[jax.Array, jax.Array]:
 
 
 def solve_linear(system: System, params: dict) -> LinearSolved:
-    """The solution of a linear system, or the first-order solution of a nonlinear one around its steady state."""
+    """The solution of a linear system, or the first-order solution of a nonlinear one around its steady state. Parameters that
+    calibration blocks compute are worked out first; if that fails, the status says so."""
     n, k, m = system.n_variables, len(system.shock_labels), len(system.outside_labels)
+    params, calibrated = complete_parameters(system, params)
     if system.linear:
         point, found = jnp.zeros(n), Status.OK
     else:
@@ -178,6 +181,7 @@ def solve_linear(system: System, params: dict) -> LinearSolved:
     Z = jax.jacfwd(system.observe)(point, params) if system.observations else jnp.zeros((0, n))
     d = system.observe(point, params) - Z @ point
     status = jnp.where(found == Status.OK, status, found)
+    status = jnp.where(calibrated == Status.OK, status, calibrated)
 
     shock_dists, positions, shapes = [], [], []
     for info in system.shocks.values():

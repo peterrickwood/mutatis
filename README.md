@@ -76,6 +76,7 @@ A prior is a statement of what you believe about a parameter before seeing the d
 | What it is usually called | What it is in mutatis |
 |---|---|
 | A calibrated (fixed) parameter | A prior with all its weight on one value |
+| A parameter calibrated to hit a target ("investment is 22% of output") | The target is the parameter, with a prior of any strength; the parameters that hit it are solved for at every draw, by a calibration block |
 | A zero restriction in an SVAR | The same: all weight on zero |
 | A sign restriction | No weight on the wrong sign. This rules values out, but does not say how belief is spread over the values that remain (see below) |
 | An ordinary prior | A prior |

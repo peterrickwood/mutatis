@@ -17,6 +17,7 @@ from tests.spec.fixtures import MODEL_FILES, toy
 
 # Values to simulate each toy's data at: those the route tests use, and the real business cycle toy's from tests/models/rbc.mod.
 TRUE = {**PARAMS, "rbc": {"delta": 0.025, "alpha": 0.33, "beta": 0.99, "technology.rho": 0.9, "technology.sigma": 0.01},
+        "rbc_calibrated": {"alpha": 0.33, "technology.rho": 0.9, "technology.sigma": 0.01},
         "two_shock_forward_looking": {"demand.rho": 0.6, "demand.S": [[1.0, 0.3], [0.3, 0.5]], "demand.Q": [[1.0, 0.0], [0.0, 1.0]], "price.a": 0.5}}
 TOYS = [p.stem for p in MODEL_FILES]
 

@@ -35,14 +35,15 @@ def block_graph(model: Model) -> dict:
 
 def _nodes_and_edges(model: Model) -> tuple[list[dict], dict[tuple[str, str], list[str]]]:
     label_to_block = {label: name for name, block in model.blocks.items() for label, _, _ in instances(name, block, model)}
-    produced = {variable: label_to_block[label] for variable, label in _produced(model)[0].items()}
+    made = {**_produced(model, calibration=False)[0], **_produced(model, calibration=True)[0]}   # variables, and computed parameters
+    produced = {variable: label_to_block[label] for variable, label in made.items()}
     fed = {variable: series for series, link in model.data.items() if link.feeds for variable in _expand(link.feeds, model, {})}
     nodes = []
     for name, block in model.blocks.items():
         labels = [label for label, _, _ in instances(name, block, model)]
         nodes.append({"id": f"block:{name}", "kind": "block", "name": name, "outputs": list(block.outputs), "inputs": list(block.inputs),
                       "template": f"{block.over[0]} in {block.over[1]}" if block.over else None, "instances": labels if block.over else [],
-                      "overrides": sorted(block.overrides), "code": block.code})
+                      "overrides": sorted(block.overrides), "code": block.code, "calibration": block.calibration})
     for series, link in model.data.items():
         nodes.append({"id": f"data:{series}", "kind": "series", "name": series, "role": link.role,
                       "variable": link.observes if link.observes is not None else link.feeds})

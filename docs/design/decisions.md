@@ -649,3 +649,42 @@ each input is produced by some block, fed by data or a calendar variable is chec
 (`mutatis.spec.checks`), so the edit that adds its producer may come before or after the replacement. Alternatives: give
 every sector its own investment shock from the start, tied together, and untie housing's (covers only the shocks, not the
 housing stock); write housing as a separate block outside the sector lists (housing would no longer be one more sector).
+
+**65. Calibration is a kind of block: its equations hold in the long run, and its outputs are parameters (agreed in discussion
+2026-11-28: targets in the specification, solved inside the model).** A block with `calibration: true` has no shocks, starting
+values or time shifts; its outputs are parameters, which every block and data link may use by name like model-level ones; its
+inputs are outputs of other calibration blocks; its `steady_state` entries are where the search starts. All calibration blocks
+are solved together by Newton's method every time the model is solved (`mutatis.solve.calibration`), before the steady state and
+the solution; derivatives pass through by the implicit function theorem, and a failed search is a status (the draw is rejected),
+as for the steady state. The targets are ordinary parameters, so a target can be fixed or have a prior. Reusing blocks means that
+templates over sets, `extend_set`, `replace_block`, `untie` and `diff` work on the calibration exactly as on the model: adding a
+sector to a set adds its long-run conditions and its terms in sums. Holding a parameter at a calibrated value (as a model
+computed once at calibrated values does, for example habit at 0.8 while habit itself is estimated) needs nothing new: the
+calibration block gets a parameter of its own with that name, fixed, which shadows the model's inside that block; releasing it
+is `remove_parameter`. The exact regression route declines models with calibration blocks. Second consumer: the calibrated
+growth toy (`tests/models/rbc_calibrated.yaml`), whose discount factor, depreciation rate and capital come from an interest-rate
+target and an investment-share target, checked against the closed form, with derivatives, holding and releasing, an impossible
+target, and a template over a set that grows. Known limit: Newton's method is local, so starting values matter (the toy's
+first guess of capital failed from 40 at a capital share of 0.3, and works from a rough formula). Alternatives: a separate
+section of named parameter groups with their own edits (a second vocabulary for the same thing); least-squares calibration,
+which would reproduce the housing model's stored values but treats equilibrium conditions like targets (rejected, option (a) of
+the discussion, see `stage4-gate.md`, Section 6.3).
+
+**66. The housing model written by hand as blocks (`demos/gibbs_hambur_nodari2018/model.yaml`), checked exactly against Dynare.**
+Sectors are templates over two sets, `production` (n, m, z, h) and `priced` (n, m, h); with imports (f), the priced sectors are
+the goods people buy. Each economic function is its own template (wages, technology, output, investment supply, investment
+demand, capital, factor demand, the return on capital, relative prices, price setting), so a sector that behaves differently is
+a small replacement of one instance: the commodity sector, which takes its price from the world, replaces four; housing replaces
+three (investment supply and capital, for its own investment shock, decision 64; investment demand, for housing in utility) and
+unties two parameters. The long run is 21 calibration blocks (decision 65) holding the authors' steady-state system with the
+housing-utility weight Ah solved for (decision 63's option (a); the authors' system has no exact solution, `stage4-gate.md`,
+Section 6.3); the search starts from the authors' values to three significant figures (from rough values Newton's method did not
+converge; from the authors' values rounded to two figures it does). Checked (slow tier): with the calibration blocks replaced by
+the authors' stored values, the log-likelihood and log prior density at the published mode equal Dynare's (differences 4e-11
+and 3e-11); with its own calibration (Ah = 0.1077), its log-likelihood at the mode (-5004.0616) equals the imported model's with
+the same long-run values put in, so the two transcriptions of the dynamics agree away from the authors' numbers too. Found:
+releasing habit from its calibrated 0.8 to the estimated value leaves the likelihood unchanged (to 2e-14 relative), because
+with every target met habit only rescales long-run marginal utility, which Ah and the labour weights absorb. Series the authors
+compute but do not observe, the always-zero aggregate technology shock and the zero land input are left out; none affects the
+likelihood. Added for it: inside a template instance, the instance's own element in a replaced instance's ports (`inve[h]`) runs
+over the template's set even when the element belongs to other sets too (`h` is in both sets).

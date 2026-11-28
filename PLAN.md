@@ -208,7 +208,7 @@ Run first, before building: compare the base model's printed equations (RDP 2015
 
 Accepted when: both published models are reproduced and the step from one to the other is a list of edits.
 
-**Status (2026-11-28): the gate has been run, the housing model imported, and the three decisions taken; the calibration waits on a finding (below).**
+**Status (2026-11-28): the gate has been run, the housing model imported and then written by hand as blocks; RSH and the edit list from it are next.**
 - The gate (`docs/design/stage4-gate.md`): of the base paper's 45 printed model equations, 24 are unchanged in the housing
   model's code, 2 differ only by misprints in the paper, 6 gain housing terms, 11 changed for reasons that have nothing to do
   with housing, and 3 changed only in ways that do nothing at the published values. The 11 are revisions of the base that came
@@ -221,13 +221,18 @@ Accepted when: both published models are reproduced and the step from one to the
   Dynare's at the published posterior mode (decision 54).
 - Decided 2026-11-28: the base is RSH rebuilt in full from its paper, then the housing paper's revisions as edits, then the
   housing edits (decision 63); a replacement block keeps its outputs but may read different inputs (decision 64, built);
-  calibration targets go into the specification and are solved inside the model at each draw, with a setting to hold them at
-  the authors' values (agreed, not built).
+  calibration targets go into the specification and are solved inside the model at each draw (decision 65, built: calibration
+  blocks); exact reproduction uses the authors' stored steady state, and the specification's own calibration solves for the
+  housing-utility weight (option (a) of the discussion).
+- Done 2026-11-28: the housing model written by hand as blocks (decision 66); with the authors' stored steady state its
+  log-likelihood and log prior density at the published mode equal Dynare's; with its own calibration it agrees with the imported
+  model at the same long-run values. Still to do: the three-sector model and RSH as edits from it (decision 63), priors on
+  behaviour, caching of compiled models, estimation at this size (parked item 3).
 - Found while starting on the calibration (`docs/design/stage4-gate.md`, Section 6.3): the housing model's steady-state system
   has no exact solution. Its 38 equations have 37 effective unknowns, and the authors' stored values are their solver's
   least-squares compromise, which misses the housing sector's conditions by large relative amounts. Solving it exactly needs a
   modelling choice (the only one-parameter fix found moves the housing-utility weight from 0.3 to 0.108 and lowers the
-  log-likelihood at the published mode by 94). How the calibration building block should treat this waits on discussion.
+  log-likelihood at the published mode by 94). Settled in discussion: option (a), above.
 
 ### Stage 5: a block estimated from microdata (demonstration 4)
 

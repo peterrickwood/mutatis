@@ -54,14 +54,15 @@ def _thaw(value):
 
 
 def _block(name: str, block: Block, model: Model) -> dict:
-    timed = {port(r)[0] for r in (*block.inputs, *block.outputs)} | set(block.shocks) | set(model.calendar)
+    # names that carry a period subscript; none do in a calibration block, whose outputs are parameters of the long run
+    timed = set() if block.calibration else {port(r)[0] for r in (*block.inputs, *block.outputs)} | set(block.shocks) | set(model.calendar)
     for key, text in block.definitions.items():   # a definition that involves a variable is itself one
         try:
             if any(isinstance(n, Name) and n.id in timed for n in walk(parse_expression(text))):
                 timed.add(key)
         except ParseError:
             pass
-    out = {"name": name, "inputs": list(block.inputs), "outputs": list(block.outputs), "code": block.code,
+    out = {"name": name, "inputs": list(block.inputs), "outputs": list(block.outputs), "code": block.code, "calibration": block.calibration,
            "template": {"index": block.over[0], "set": block.over[1], "elements": [str(e) for e in model.sets.get(block.over[1], ())]} if block.over else None,
            "equations": [{"text": text, "latex": _latex(lambda: text_to_latex(text, timed))} for text in block.equations],
            "definitions": [{"name": key, "text": text, "latex": _latex(lambda: f"{to_latex(Name(key), timed)} = {text_to_latex(text, timed)}")}

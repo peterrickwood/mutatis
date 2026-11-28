@@ -1,0 +1,72 @@
+# The real business cycle toy (rbc.yaml), calibrated: the discount factor and the depreciation rate are not given but computed by
+# a calibration block, so that the model's resting point has a given real interest rate and a given investment share of output.
+# The capital share is estimated, so the computed parameters move with it at every draw. Closed form: beta = 1 / (1 + r),
+# delta = s r / (alpha - s), and capital k with alpha k^(alpha - 1) = r + delta.
+model: rbc_calibrated
+time: quarterly
+expectations: rational
+
+parameters:
+  alpha:            {prior: "beta(mean=0.33, sd=0.05)"}
+  interest_rate:    {fixed: 0.01}     # quarterly, in the long run
+  investment_share: {fixed: 0.2}      # of output, in the long run
+
+blocks:
+  long_run:
+    calibration: true
+    outputs: [beta, delta, capital]
+    steady_state:                       # where the search starts: rough values, taking r + delta to be about 0.03
+      beta: "0.99"
+      delta: "0.02"
+      capital: "(alpha / 0.03) ^ (1 / (1 - alpha))"
+    equations:
+      - "beta * (1 + interest_rate) = 1"
+      - "alpha * capital ^ (alpha - 1) = interest_rate + delta"
+      - "delta * capital = investment_share * capital ^ alpha"
+
+  technology:
+    outputs: [a]
+    parameters:
+      rho:   {prior: "beta(mean=0.9, sd=0.05)"}
+      sigma: {prior: "inverse_gamma_sd(s=0.01, nu=4)"}
+    shocks:
+      e: "normal(0, sigma)"
+    steady_state:
+      a: "1"
+    equations:
+      - "log(a) = rho * log(a(-1)) + e"
+
+  accumulation:
+    inputs: [i]
+    outputs: [k]
+    steady_state:
+      k: "capital"
+    equations:
+      - "k = (1 - delta) * k(-1) + i"
+
+  production:
+    inputs: [a, k]
+    outputs: [y]
+    steady_state:
+      y: "capital ^ alpha"
+    equations:
+      - "y = a * k(-1) ^ alpha"
+
+  resources:
+    inputs: [y, c]
+    outputs: [i]
+    steady_state:
+      i: "delta * capital"
+    equations:
+      - "i = y - c"
+
+  households:
+    inputs: [a, k]
+    outputs: [c]
+    steady_state:
+      c: "capital ^ alpha - delta * capital"
+    equations:
+      - "1 / c = beta * E(1 / c(+1) * (alpha * a(+1) * k ^ (alpha - 1) + 1 - delta))"
+
+data:
+  Y: {observes: "log(y)", error: "normal(0, 0.01)"}
