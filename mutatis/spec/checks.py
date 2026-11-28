@@ -137,8 +137,8 @@ def _show(variable) -> str:
 def _block(name: str, block: Block, model: Model, produced, fed) -> list[Finding]:
     where = f"blocks.{name}"
     findings = _parameters(f"{where}.parameters", block.parameters, model)
-    for name, shock in block.shocks.items():
-        findings += _distribution(f"{where}.shocks.{name}", shock.distribution)
+    for shock_name, shock in block.shocks.items():
+        findings += _distribution(f"{where}.shocks.{shock_name}", shock.distribution)
     for variable, text in block.initial.items():
         findings += _distribution(f"{where}.initial.{variable}", text)
     outputs = {port(o)[0] for o in block.outputs}
