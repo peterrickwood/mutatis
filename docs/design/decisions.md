@@ -866,8 +866,8 @@ So (`mutatis.numerics.parallel`):
   search's program after the search (and after the chains' peaks are checked), Pathfinder's after Pathfinder, and a sampling
   program when another replaces it. A worker hands freed memory back to the machine only when asked (the C library's
   `malloc_trim`): the Hessian program after one run held 2,160 MB, dropped 1,668 MB, and 405 MB once returned.
-  In the third housing run, though, a worker held 0.96 GB with the search's program and 0.81 GB after unloading it, against
-  about 0.2 GB on starting; why the rest stays is not known.
+  In the third housing run a worker held 0.96 GB with the search's program and 0.81 GB just after unloading it; after
+  Pathfinder's program was then loaded, run and unloaded, 0.23 GB, about what a worker holds on starting.
 - The reserve is a fifth of the machine's memory, a rule of thumb: it must cover compiling in the main process (at the peak,
   4.7 GB for the housing model's search and Pathfinder programs; 7.2 GB before decision 76) and everything else on the machine.
 Threads instead of processes, so that one copy of a program serves all workers, were measured and rejected. One copy of the
