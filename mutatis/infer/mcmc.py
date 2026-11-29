@@ -72,6 +72,7 @@ from blackjax.optimizers.lbfgs import minimize_lbfgs
 from mutatis import _jax_config  # noqa: F401
 from mutatis.infer.convergence import bulk_ess, split_rhat, tail_ess
 from mutatis.infer.posterior import Posterior
+from mutatis.numerics.batching import hessian, one_at_a_time
 from mutatis.numerics.parallel import Local, Workers, compile_program, usable_cpus
 
 STEPS = ("nuts", "hmc", "random_walk")
@@ -83,6 +84,7 @@ TAIL_ESS = 400                # Vehtari and others (2021)
 ROUND_TRIPS_PER_REPLICA = 2   # with a ladder: states have travelled from the reference end to the posterior end and back
 VALLEY = 2.0                  # log-density dip on the line between two points that puts them in different peaks
 SEARCH_BATCH = 8              # climbs per compiled call (the time limit is checked between calls)
+HESSIAN_BATCH = 8             # directions of the Hessian computed at once (mutatis.numerics.batching: the fastest measured)
 DETECTION = 1e-4              # the search aims to find, with 95% probability, any peak reached from 1 in 10,000 prior draws
 DETECTION_CONFIDENCE = 0.95
 SEARCH_SHARE = 0.1            # at most this share of max_seconds goes to the search
@@ -163,7 +165,9 @@ def mcmc(problem, key, step: str = "nuts", rungs="auto", reference: str = "auto"
 
     hw = hardware()
     R, n_processes = _plan(hw, replicas, processes)
-    executor = Workers(usable_cpus()[:n_processes]) if n_processes > 1 else Local()   # worker processes start while this one compiles
+    # Worker processes start while this one compiles. Each takes an equal share of the replicas, so if memory runs short the
+    # pool shrinks to a number that divides them (mutatis.numerics.parallel).
+    executor = Workers(usable_cpus()[:n_processes], counts=[k for k in range(1, n_processes + 1) if R % k == 0]) if n_processes > 1 else Local()
     try:
         return _mcmc(problem, key, step, rungs, reference, starts, precision, max_seconds, initial_rungs, max_rungs, hmc_max_steps,
                      random_walk_steps, target_acceptance, dense_limit, clock, hw, R, _Runner(executor))
@@ -192,6 +196,7 @@ def _mcmc(problem, key, step, rungs, reference, starts, precision, max_seconds, 
     tic = time.monotonic()
     if starts == "search":
         search = climber.search(key_search, min(rule.wall_deadline(), time.time() + SEARCH_SHARE * max_seconds))
+        runner.unload("climb")      # its memory is needed for what follows; reloaded if the chains' peaks are checked
         initial = _spread(search, R) if search.n_peaks else _initial_points(problem, key_starts, log_target, R)
     else:
         initial = _initial_points(problem, key_starts, log_target, R)
@@ -240,7 +245,7 @@ def _mcmc(problem, key, step, rungs, reference, starts, precision, max_seconds, 
         d["gradient_evaluations"] += earlier.cost["gradients"]
         d["density_evaluations"] += earlier.cost["densities"]
     found = search is not None and search.skipped is None
-    d |= {"hardware": hw, "processes": len(runner), "starts": starts,
+    d |= {"hardware": hw, "processes": len(runner), "process_notes": list(runner.executor.notes), "starts": starts,
           "starts_used": search.n_starts if search else (runs if starts == "pathfinder" else 0), "peaks_found": search.n_peaks if found else None,
           "search": search.summary() if search else None, "peak_search": _search_statement(search, starts, getattr(problem, "proper", True)),
           "ladder_used": d["rungs"] > 1, "ladder_reason": reason, "escalated": earlier is not None, "seconds": time.monotonic() - clock,
@@ -284,9 +289,16 @@ class _Runner:
         return len(self.executor)
 
     def ensure(self, name, fn, *example_args):
-        """Compile `fn` for arguments shaped like the examples and hand it to the executor, unless done already."""
-        if not self.executor.loaded(name):
+        """Compile `fn` for arguments shaped like the examples and hand it to the executor, unless done already (then reload
+        it if it was unloaded)."""
+        if self.executor.loaded(name):
+            self.executor.reload(name)
+        else:
             self.executor.load(name, compile_program(fn, *example_args, use_cache=not self.executor.sends_programs))
+
+    def unload(self, name):
+        """Free the memory a program takes in the executor until `ensure` reloads it (no compiling again)."""
+        self.executor.unload(name)
 
     def map(self, name, inputs: list, deadline: float) -> list:
         """One call of a program without state per input (a list of arrays), spread over the processes in turn. Returns
@@ -321,11 +333,15 @@ def _finite_prior_draws(problem, key, log_target, n: int, tries: int = 50):
 
 def _pathfinder_one(log_target):
     """One Pathfinder run from x0 (a key given as its raw data): its normal approximation's draws and their log densities."""
+    # Pathfinder scores every point of its path with PATHFINDER_DRAWS draws, all evaluated at once: for the housing model,
+    # 22 GB of working memory. Evaluated one at a time instead, with the same values (decision 76).
+    sequential = one_at_a_time(log_target)
+
     def one(raw_key, x0):
         k_fit, k_draw = jax.random.split(jax.random.wrap_key_data(raw_key))
-        state, _ = blackjax.vi.pathfinder.approximate(k_fit, log_target, x0, num_samples=PATHFINDER_DRAWS)
+        state, _ = blackjax.vi.pathfinder.approximate(k_fit, sequential, x0, num_samples=PATHFINDER_DRAWS)
         draws, _ = blackjax.vi.pathfinder.sample(k_draw, state, PATHFINDER_DRAWS)
-        return draws, jax.vmap(log_target)(draws)
+        return draws, jax.vmap(sequential)(draws)
     return one
 
 
@@ -343,6 +359,7 @@ def _pathfinder(runner, key, log_target, initial, runs: int, deadline: float):
         found.append(draws[ok])
         if ok.any():
             pooled.append(draws[ok])
+    runner.unload("pathfinder")
     starts = []
     for r in range(len(initial)):
         draws = found[r % runs]
@@ -375,8 +392,12 @@ def _climb_one(log_target):
     least a quarter of the rise the curvature predicts) until the end point is certified a peak or a step fails. Certified:
     minus the Hessian is positive definite (the density falls in every direction) and half the Newton decrement (the further
     rise predicted) is below `PEAK_TOLERANCE`. Returns the end point, its log density, whether it is certified, and the peak's
-    standard deviations there (square roots of the diagonal of minus the inverse Hessian)."""
-    grad, hess = jax.grad(log_target), jax.hessian(log_target)
+    standard deviations there (square roots of the diagonal of minus the inverse Hessian).
+
+    Written to hold little memory (decision 76): the climbs of a batch run one after another, not together; the Hessian is
+    computed `HESSIAN_BATCH` directions at a time; and the Newton step appears once in the program (XLA copies the code of
+    every place a function is called)."""
+    grad, hess = jax.grad(log_target), hessian(log_target, HESSIAN_BATCH)
     fractions = 0.5 ** jnp.arange(12)
 
     def newton(x):
@@ -389,25 +410,34 @@ def _climb_one(log_target):
         x = minimize_lbfgs(lambda x: -log_target(x), x0, maxiter=LBFGS_ITERATIONS, maxls=LBFGS_LINE_SEARCH)[0].params
 
         def unfinished(s):
-            x, fx, direction, decrement, concave, L, k, stuck = s
-            return concave & (decrement / 2 >= PEAK_TOLERANCE) & (k < NEWTON_STEPS) & ~stuck
+            return ~s[-1]
 
-        def step(s):
-            x, fx, direction, decrement, concave, L, k, stuck = s
-            trial = x + fractions[:, None] * direction
-            f_trial = jax.vmap(log_target)(trial)
-            good = jnp.isfinite(f_trial) & (f_trial >= fx + 0.25 * fractions * decrement)
-            i = jnp.argmax(good)
-            x, fx = jnp.where(good[i], trial[i], x), jnp.where(good[i], f_trial[i], fx)
-            return (x, fx) + newton(x) + (k + 1, ~good[i])
+        def newton_then_step(s):
+            # The Newton step at the current point; then, unless that ends the climb (certified, not concave, out of
+            # steps, or the last step failed), a step along it. The same steps as evaluating the Newton step after each
+            # step and once before the first.
+            x, fx, _, _, _, _, k, stuck, _ = s
+            direction, decrement, concave, L = newton(x)
+            go_on = concave & (decrement / 2 >= PEAK_TOLERANCE) & (k < NEWTON_STEPS) & ~stuck
 
-        state = (x, log_target(x)) + newton(x) + (0, False)
-        x, fx, _, decrement, concave, L, _, _ = jax.lax.while_loop(unfinished, step, state)
+            def step(_):
+                trial = x + fractions[:, None] * direction
+                f_trial = jax.vmap(log_target)(trial)
+                good = jnp.isfinite(f_trial) & (f_trial >= fx + 0.25 * fractions * decrement)
+                i = jnp.argmax(good)
+                return jnp.where(good[i], trial[i], x), jnp.where(good[i], f_trial[i], fx), ~good[i]
+
+            x, fx, stuck = jax.lax.cond(go_on, step, lambda _: (x, fx, stuck), None)
+            return x, fx, direction, decrement, concave, L, k + go_on, stuck, ~go_on
+
+        d = x.shape[0]
+        state = (x, log_target(x), jnp.zeros(d), jnp.zeros(()), False, jnp.zeros((d, d)), 0, False, False)
+        x, fx, _, decrement, concave, L, _, _, _ = jax.lax.while_loop(unfinished, newton_then_step, state)
         certified = concave & (decrement / 2 < PEAK_TOLERANCE) & jnp.isfinite(fx)
         sd = jnp.sqrt(jnp.diagonal(jax.scipy.linalg.cho_solve((L, True), jnp.eye(x.shape[0]))))
         return x, fx, certified, sd
 
-    return jax.vmap(climb)
+    return lambda x0s: jax.lax.map(climb, x0s)
 
 
 def _valley_between(a, b, value_a, value_b, logp_batch, valley: float = VALLEY, n_points: int = 20) -> bool:
@@ -553,6 +583,7 @@ class _Climber:
         points = np.asarray(points, dtype=float)
         padded = np.concatenate([points, np.repeat(points[-1:], -len(points) % SEARCH_BATCH, axis=0)])
         outs = [o for o in self._climb(list(padded.reshape(-1, SEARCH_BATCH, self.d)), deadline) if o is not None]
+        self.runner.unload("climb")
         if not outs:
             return 0
         x, value, certified, sd = (np.concatenate(a) for a in zip(*outs))
@@ -1003,23 +1034,31 @@ class _Sampler:
         """Chunks of scans, with the replicas split equally over the processes (one process: all of them here). The chunk
         program is compiled once, here, for one process's share of the replicas."""
         executor = self.runner.executor
-        W, R = len(executor), carry[0].shape[0]
-        r = R // W
-        parts = [_take_replicas(carry, slice(k * r, (k + 1) * r)) for k in range(W)]
-        leaves, treedef = jax.tree.flatten(parts[0])
-        n_rungs = len(carry[4])
-        name = ("chunk", id(self), n_rungs, r)   # one program per sampler, rung count and share of replicas
-        if not executor.loaded(name):
-            chunk = self._chunk_fn(n_rungs, CHUNK)
-            out_keys = sorted(jax.eval_shape(chunk, parts[0], jax.random.key(0), 0, True, True)[1])
+        R, n_rungs = carry[0].shape[0], len(carry[4])
+        while True:   # loading a program can shrink the pool for lack of memory, which changes each process's share: then again
+            W = len(executor)
+            r = R // W
+            parts = [_take_replicas(carry, slice(k * r, (k + 1) * r)) for k in range(W)]
+            leaves, treedef = jax.tree.flatten(parts[0])
+            name = ("chunk", id(self), n_rungs, r)   # one program per sampler, rung count and share of replicas
+            for other in self._out_keys:               # earlier ones (other rung counts or shares) wait unloaded
+                if other != name:
+                    self.runner.unload(other)
+            if executor.loaded(name):
+                executor.reload(name)
+            else:
+                chunk = self._chunk_fn(n_rungs, CHUNK)
+                out_keys = sorted(jax.eval_shape(chunk, parts[0], jax.random.key(0), 0, True, True)[1])
 
-            def flat(*args):
-                new, out = chunk(jax.tree.unflatten(treedef, args[:-4]), jax.random.wrap_key_data(args[-4]), *args[-3:])
-                return tuple(jax.tree.leaves(new)) + tuple(out[k] for k in out_keys)
+                def flat(*args, chunk=chunk, treedef=treedef, out_keys=out_keys):
+                    new, out = chunk(jax.tree.unflatten(treedef, args[:-4]), jax.random.wrap_key_data(args[-4]), *args[-3:])
+                    return tuple(jax.tree.leaves(new)) + tuple(out[k] for k in out_keys)
 
-            raw = np.asarray(jax.random.key_data(jax.random.key(0)))
-            self.runner.ensure(name, flat, *leaves, raw, np.int64(0), np.bool_(True), np.bool_(True))
-            self._out_keys[name] = out_keys
+                raw = np.asarray(jax.random.key_data(jax.random.key(0)))
+                self.runner.ensure(name, flat, *leaves, raw, np.int64(0), np.bool_(True), np.bool_(True))
+                self._out_keys[name] = out_keys
+            if len(executor) == W:
+                break
         steps = [[[np.asarray(jax.random.key_data(jax.random.fold_in(key, k))), np.int64(first_scan + i * CHUNK), np.bool_(adapt),
                    np.bool_(accumulate)] for i, key in enumerate(keys)] for k in range(W)]
         results = executor.iterate(name, [jax.tree.leaves(p) for p in parts], steps, deadline)

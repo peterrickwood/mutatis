@@ -448,6 +448,23 @@ def test_worker_processes_give_the_same_posterior():
 
 
 @pytest.mark.medium
+def test_a_pool_that_shrinks_for_lack_of_memory_gives_the_same_posterior(monkeypatch):
+    """When memory affords one process only (forced here), the pool shrinks to one as it loads the first program, here the
+    sampling chunk (starts from the prior: no search), which changes each process's share of the replicas; the chunk is then
+    compiled again for the new share."""
+    from mutatis.numerics import parallel
+
+    monkeypatch.setattr(parallel, "workers_affordable", lambda *args: 1)
+    target = _normal_target(d=5)
+    with pytest.warns(RuntimeWarning, match="going on with 1 of 2 worker processes"):
+        posterior = mcmc(target, jax.random.key(0), rungs=1, starts="prior", replicas=4, processes=2)
+    d = posterior.diagnostics
+    assert d["processes"] == 1 and len(d["process_notes"]) == 1 and d["replicas"] == 4 and d["converged"], d["status"]
+    assert d["process_notes"][0].startswith("the program 'chunk'")
+    _assert_matches_normal(posterior, target)
+
+
+@pytest.mark.medium
 def test_single_rung_nuts_with_sampled_shocks_agrees_with_the_kalman_route():
     _, system, params, solve, data = setup("hidden_level", n_periods=200)
     kalman = build_problem(system, solve, data, route="kalman", start="model")

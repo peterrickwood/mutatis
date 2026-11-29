@@ -93,4 +93,37 @@ Questions raised in discussion and set aside, to come back to. When one is settl
    - Newton's method for the steady state, from the values the specification gives (decision 50).
    - The forward-looking solve's iteration and its count of roots (item 1 above).
 
+5. **The initial peak search and its budget (raised 2026-11-29; to take with items 2 and 4, when optimisation and sampling
+   are discussed).** The general sampler first searches for the posterior's peaks: climbs from prior draws (L-BFGS, then up
+   to 20 Newton steps, each needing the full Hessian, until a peak is certified), sized to find any peak reached from 1 in
+   10,000 prior draws (about 30,000 starts), within 10% of the run's time limit, compiling included (decision 42). Found on
+   the housing model (58 unknowns), decisions 75 and 76:
+   - Time: one Hessian takes 32 s on one CPU (37.6 s before decision 76), about 100 gradients' worth (0.32 s each), so one
+     climb can take minutes; compiling the search's program, 368 s (676 s before). In an 8-hour run the search has 48 minutes,
+     so it can make few starts, and its statement of what it could have missed is weak (item 2 already notes 8 starts on the
+     103-unknown stochastic volatility model).
+   - Memory: the search's program is the largest the sampler loads into each worker (89 MB serialized and more than 4 GB
+     loaded before decision 76; 63 MB serialized now, its loaded size not yet measured). If the workers cannot all hold it,
+     the pool shrinks for the whole run: stopped workers do not come back for the sampling, even after the search's program is
+     unloaded (decision 75).
+   - Equal shares: each worker takes an equal share of the replicas, so the pool can only shrink to a number that divides
+     them. In the second housing run (2026-11-29) the search's program cost 2.66 GB to load and 0.15 GB to run per worker,
+     memory afforded 7 of 8 workers, and the run went on with 4 (8 replicas), for the whole run.
+   - L-BFGS gives a start a different end point batched than alone (by up to 1.3 on funnel_d10), cause not found (decision 76).
+   - Overrunning its share: the time limit is checked only between batches of 8 climbs. In the third housing run
+     (2026-11-29, 8-hour limit) the search's share ended at 11:13, but the first batch ran until about 11:40 (57 to 67
+     minutes of each worker's time): on this model one batch of climbs takes about an hour.
+   - Is the Hessian needed at all? (Raised by Peter 2026-11-29.) The sampler's moves use first derivatives only, and so does
+     the climbing (L-BFGS, which estimates curvature from the gradients along its path). The full Hessian is used for two
+     things at a climb's end: the certificate that the end point is a peak (the density falls in every direction, which a
+     zero gradient cannot tell from a saddle or an unfinished climb; without it the search reported false peaks, decision
+     42), and the peak's spread (from the inverse Hessian). L-BFGS's own curvature cannot certify, since it knows only the
+     directions its path explored. Cheaper certificates, none built or measured: finite differences of gradients (59
+     gradients, about 19 s for the housing model against 32 s for the Hessian, less accurate); the least-negative curvature
+     by Lanczos with Hessian-vector products (typically a few dozen, each about 2 to 3 gradients); Newton steps by conjugate
+     gradients, never forming the Hessian.
+   Questions: whether the search is worth its time on expensive models; whether its budget should follow from the measured
+   cost of a climb rather than a fixed share, and be checked within a batch; whether certifying a peak needs the full Hessian
+   (above); whether the pool should grow back after the search.
+
 Also deferred, recorded elsewhere: the written report on the replication of Read (2022) (PLAN.md, end of stage 1).

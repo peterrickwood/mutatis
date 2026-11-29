@@ -234,8 +234,11 @@ Accepted when: both published models are reproduced and the step from one to the
   model agrees in shape, not exactly, with the responses stored for it (decision 71). Decided 2026-11-29: long-run shares known
   from data are observed once, with an error (decision 72, built); no compilation cache for users (decision 73). Done
   2026-11-29: the base model's data reassembled from public sources, with substitutes where the paper's are not public, and its
-  measurement errors (decision 74). Under way: the housing model's mutatis version estimated with the general sampler (its
-  first run used more memory than the machine has; being fixed). Still to do:
+  measurement errors (decision 74). Done 2026-11-29: memory (decisions 75 to 77): worker processes only as many as memory
+  holds, counting loading and running; programs unloaded when not needed; the peak search and Pathfinder rewritten to hold far
+  less at once, the same method; XLA's matrix products kept off the YNNPACK library, whose memory grows in pinned processes
+  (about 30% slower gradients). Under way: the housing model's mutatis version estimated with the general sampler, on all 8
+  workers (started 2026-11-29 10:25, 8-hour limit; its first two runs ran out of memory). Still to do:
   the base model's estimation (parked item 3; at the housing model's mode one likelihood takes 0.15 s and its gradient 0.55 s on
   this machine's 8 CPUs).
 - Found while starting on the calibration (`docs/design/stage4-gate.md`, Section 6.3): the housing model's steady-state system

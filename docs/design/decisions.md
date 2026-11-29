@@ -839,3 +839,106 @@ log-likelihood is -2471.9 (the paper does not print one to compare). Checked (`t
 spreadsheet with a monthly CSV averaged into quarters, long tables, SDMX dates, either(), and the errors for a missing heading,
 a missing name and several rows per quarter; (`tests/test_stage4_rees_smith_hall2015.py`, slow) the base model's data are
 complete and demeaned, with a finite likelihood. Alternative: unpinned sources, with the fingerprint kept only in each run.
+
+**75. Worker processes are only as many as the free memory can hold, counting both loading a program and running it; programs
+are unloaded when not needed; threads in one process are no substitute (measured 2026-11-29; asked for in discussion the same
+day).** The first run of the general sampler on the housing model ran this 32 GB machine out of memory. Measured cause, on
+JAX 0.12.1 (CPU): every worker process holds its own copy of each program, and a copy costs far more than its file. Loading
+is not compiling again (the housing model's gradient program loads in 1.0 s against 20 s to compile; its Hessian in 3.6 s
+against 43 s), but what it builds is large and all data, not machine code: the gradient, 6.9 MB serialized, took 261 MB in a
+fresh process; the Hessian, 18 MB, 528 MB (1.0 GB at the peak while loading); the peak search's program, 89 MB, more than 4 GB.
+Running a program needs its working memory as well, which XLA states when it compiles (its temporary buffers): 910 MB for the
+Hessian, against 970 MB measured in one run in a fresh process (a second run adds only 20 MB: the space is reused); 7.3 GB
+for the peak search, and 22.2 GB for Pathfinder (decision 76). A second run under the first form of this decision, which
+counted loading only, kept 4 of 8 workers and was stopped by an outside guard at 28 GB, 40 s into the search.
+So (`mutatis.numerics.parallel`):
+- A program whose working memory is more than the free memory less a reserve is refused (`NotEnoughMemory`), in worker
+  processes or in this one: it could not run even once.
+- `Workers.load` sends a program to one process first, which measures what its copy holds once loaded and how much more at
+  its peak while loading (from before the program arrives; the peak reset first). The others then load it one at a time, so
+  that only one is ever at its peak: for the peak search's program, 2.9 GB while loading against 0.8 GB once loaded. If the
+  free memory less the reserve cannot hold a loaded copy and its running in every other process, one loading peak, and the
+  first's running, the pool shrinks to the largest number of processes the caller can use that fits, with a warning; the
+  run's diagnostics record why (`process_notes`). The sampler can use any number that divides its replicas
+  (each process takes an equal share); when the pool shrinks as a sampling program loads, that program is compiled again for
+  the new share.
+- A program can be unloaded, and reloaded later without compiling (its serialized form is kept here). The sampler unloads the
+  search's program after the search (and after the chains' peaks are checked), Pathfinder's after Pathfinder, and a sampling
+  program when another replaces it. A worker hands freed memory back to the machine only when asked (the C library's
+  `malloc_trim`): the Hessian program after one run held 2,160 MB, dropped 1,668 MB, and 405 MB once returned.
+  In the third housing run, though, a worker held 0.96 GB with the search's program and 0.81 GB after unloading it, against
+  about 0.2 GB on starting; why the rest stays is not known.
+- The reserve is a fifth of the machine's memory, a rule of thumb: it must cover compiling in the main process (at the peak,
+  4.7 GB for the housing model's search and Pathfinder programs; 7.2 GB before decision 76) and everything else on the machine.
+Threads instead of processes, so that one copy of a program serves all workers, were measured and rejected. One copy of the
+housing model's gradient program, called from Python threads: 1.8 calls a second from 1 thread, 1.0 from 4, 0.5 from 8; the
+same program in separate processes pinned to their own CPUs: 2.8, 10.8 and 12.3. Not Python's lock (JAX releases it while a
+program runs): XLA spreads each call's many small operations over one pool of threads shared by the whole process, whose
+threads spin (8 threads kept all 8 CPUs busy for 0.6 calls a second; even 1 unpinned thread kept about 6 busy, and was slower
+than a pinned process, 0.54 s a call against 0.32 s). No setting helped: calls run in the calling thread, XLA's Eigen
+threading off, its concurrency-optimised scheduler off (programs compiled with them). Starting JAX pinned to one CPU makes the
+pool one thread, which stops the spinning (0.33 s a call) but runs every thread's calls through it, one at a time (3.0, 3.1
+and 3.2 calls a second from 1, 4 and 8 threads). Sharing memory between processes is no way out either: a loaded program is
+XLA's own data in each process's heap, which shared memory cannot hold, and forking workers after loading copies a process
+whose other threads may hold locks. Checked (`tests/numerics/test_parallel.py`): the rule on numbers; a pool of 2 that
+shrinks to 1 when the free memory holds exactly what the first needs to run a program, and keeps both when there is room; a
+program needing more working memory than is free is refused, in workers and here; an unloaded program reloads without
+compiling and gives the same results; (`tests/infer/test_mcmc.py`, medium) a run whose pool shrinks while the sampling program
+loads gives the right posterior. Alternative: a fixed cap on processes for large models, which needs a size threshold that no
+measurement supports.
+
+**76. Programs hold less at once: what is evaluated together is evaluated in turn, where that needs less memory and gives the
+same results (measured 2026-11-29; asked for in discussion the same day).** The peak search's working memory, 7.3 GB, was the
+Hessian's 910 MB for each of 8 climbs run together; Pathfinder's, 22.2 GB, was 6,200 log densities evaluated together
+(blackjax scores each of its 31 path points with 200 draws). Changes of implementation only, the method unchanged
+(`mutatis.numerics.batching`, `mutatis.infer.mcmc`):
+- `one_at_a_time(f)`: `f`, but evaluated one point at a time wherever it is batched, at any depth, with its own derivatives.
+  Given to blackjax's Pathfinder in place of the log density, so blackjax is unchanged.
+- `hessian(f, batch)`: the Hessian, `batch` directions at a time, padded to a multiple of `batch` (an uneven last batch
+  compiles as a second copy of the code). For the housing model on one CPU: all 58 at once, 910 MB and 37.6 s; 8 at a time,
+  183 MB and 32.3 s; 1 at a time, 32 MB and 56.2 s; all equal to `jax.hessian` to rounding (at most 4e-12 relative to the
+  largest entry). The search uses 8.
+- The search's climbs run one after another within a batch, not together, and its Newton step appears once in the program,
+  not twice (XLA copies the code of every place a function is called).
+On the benchmark targets, from the same 64 starts, the new search certifies exactly the same climbs, reaches the same log
+densities to within 8e-9, and is faster (per batch of 8: two_peaks_d1 1.3 ms before, 0.2 after; funnel_d10 4.4 and 1.1;
+conjugate_regression_n2_p4 161 and 96): together, every climb waited for the slowest. End points differ by up to 2e-4 where
+the density is flat. Isolated: the batched Hessian moves them by 1e-14; running in turn moves them, through L-BFGS, which
+gives a start different end points batched (as before) than alone (as now), by up to 1.3 on funnel_d10, though the log
+density and its gradient are bit-identical batched or not, and a start's batched result does not depend on its batch-mates;
+cause not found. The new search gives exactly what each climb gives alone.
+For the housing model (58 unknowns), XLA's figures before and after: the search's working memory 7,314 MB and now 155 MB,
+its serialized program 89 MB and now 63 MB, compiled in 676 s and now 368 s; Pathfinder's working memory 22,203 MB and now
+52 MB, serialized 52 MB and now 42 MB, compiled in 156 s and now 164 s; this process's peak while compiling both, 7.2 GB and
+now 4.7 GB. Checked (`tests/numerics/test_batching.py`): values, gradients and Hessians equal under nested batching, and a
+batch of 1,000 holding 0.63 MB one at a time against 635 MB together; the Hessian in batches of 1, 3, 7 and 8 equal to
+`jax.hessian`.
+
+**77. XLA's matrix products are kept off the YNNPACK library, whose memory grows inside long calls in a process pinned to one
+CPU; about 30% more time per gradient (measured 2026-11-29; investigated as asked in discussion the same day).** A third run
+of the housing model, after decisions 75 and 76, loaded the search's program into 4 workers as budgeted (2.66 GB each at the
+loading peak, 0.15 GB to run), then each worker grew by about 0.18 GB a second until an outside guard stopped the run at 27
+GB. Reproduced in one pinned process: about 175 MB a second. The C library's own accounts (`mallinfo2`) showed memory in use
+growing only about 4 MB a second, and memory freed but kept about 170 MB a second: freed memory was not reused within the call
+(after the call it was). Tried on the C library's side: one memory pool (`MALLOC_ARENA_MAX=1`) delayed the growth by about a
+minute; trimming every 2 s held memory to 1.2 to 2.1 GB but cost a growing share of the CPU; giving blocks of 64 or 96 KB
+their own mapping stopped it (128 KB and more did not), 40% slower on L-BFGS alone, or no slower together with one pool. That
+left memory held until the call ends: about 2.1 MB for each gradient of the housing model's log density, 61 kB for each value.
+Taken apart: nothing held by loops, loops in loops, branches, Cholesky, solves, eigenvalues, or gradients of small loops; the
+model's solution (34 kB a gradient) and starting covariance (55 kB) little; the Kalman filter's gradient all of it (2.1 MB,
+and 2.6 MB with `jax.checkpoint` off, so not that). A loop of 122 x 122 matrix updates (the filter's size) held about 1 MB a
+gradient, from about 90 x 90 up (64 x 64: almost none); without gradients, products whose left operand is transposed (A'P,
+A'P', which every gradient of A P contains) held 0.44 MB per 99, and A P and A P' nothing. XLA compiles these products to
+YNNPACK fusions (`ynn_fusion`). With `--xla_cpu_experimental_ynn_fusion_type=` (empty: none) nothing is held and nothing
+piles up, with the C library's defaults: L-BFGS on the housing model stayed at 1,303 MB (against 7 to 8 GB), and the search's
+program ran for 4 minutes at 954 MB in a pinned process (against 11 GB after 80 s). The holding happens only when the
+process is pinned to one CPU (the same call: 0.7 MB unpinned, 72 MB pinned), and worker processes are pinned (decision 42).
+Cost: a gradient of the housing model takes 0.429 s against 0.327 s, the gradients equal to 3.5e-13 relative to the largest
+entry; the fast tests took 537 s against 435 s. Settled: `mutatis._jax_config`, imported by every layer before JAX is used,
+adds the setting to `XLA_FLAGS` before JAX starts (a value already there is kept; if JAX started first, a warning). Checked
+(`tests/test_jax_config.py`): products compile without YNNPACK; 14,850 transposed products in one call in a pinned process
+hold 0.2 MB, and 36 MB with YNNPACK given them again (the control: if it stops holding memory, a later JAX has fixed it and
+the setting may go). Cause inside YNNPACK not found; not reported upstream. Alternatives: YNNPACK on, with one memory pool and
+64 KB mappings set for workers, and a limit on how much each call computes (faster, more machinery, and it depends on the
+size of the memory held per gradient); workers not pinned (YNNPACK then holds nothing, but unpinned processes are slower,
+decision 42; the combination not measured).

@@ -1,5 +1,6 @@
 """Programs compiled here and run in worker processes, or in this process: the same results either way, a deadline that stops
-them, errors reported, and linear algebra working in a fresh worker."""
+them, errors reported, linear algebra working in a fresh worker, and a pool that shrinks when memory cannot hold a program in
+every worker, refuses a program that could not run even once, and unloads and reloads programs."""
 
 import time
 
@@ -8,7 +9,8 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mutatis.numerics.parallel import Local, ParallelError, Workers, compile_program, usable_cpus
+from mutatis.numerics.parallel import (Local, NotEnoughMemory, ParallelError, Workers, compile_program, usable_cpus,
+                                      workers_affordable, working_memory)
 
 
 def _step(x, total, k):
@@ -52,8 +54,9 @@ def test_a_passed_deadline_stops_after_one_step():
 
 def test_errors_in_a_worker_are_reported():
     with Workers(usable_cpus()[:1]) as workers:
-        with pytest.raises(ParallelError, match="failed"):
-            workers.iterate("never loaded", [[np.zeros(3)]], [[[np.float64(1)]]], deadline=float("inf"))
+        workers.load("step", _program())
+        with pytest.raises(ParallelError, match="failed"):       # arguments of the wrong shape
+            workers.iterate("step", [[np.zeros(4), np.float64(0)]], [[[np.float64(1)]]], deadline=float("inf"))
 
 
 def test_linear_algebra_runs_in_a_fresh_worker():
@@ -97,3 +100,81 @@ def test_programs_for_workers_are_compiled_afresh_even_when_the_compilation_cach
         jax.config.update("jax_compilation_cache_dir", before[0])
         jax.config.update("jax_persistent_cache_min_compile_time_secs", before[1])
         compilation_cache.reset_cache()
+
+
+def test_how_many_workers_memory_affords():
+    GB = 2**30
+    # One worker has loaded the program. A copy holds 2 GB once loaded and 1 GB more while loading (one loads at a time), and
+    # needs 1 GB to run, in the first as in the others; 6 GB must stay free.
+    assert workers_affordable(8, 2 * GB, 1 * GB, 1 * GB, 17 * GB, 6 * GB, range(1, 9)) == 4    # 9 GB to spare: three more
+    assert workers_affordable(8, 2 * GB, 1 * GB, 1 * GB, 16 * GB, 6 * GB, range(1, 9)) == 3
+    assert workers_affordable(8, 2 * GB, 1 * GB, 1 * GB, 16 * GB, 6 * GB, [1, 2, 4, 8]) == 2   # only counts the caller can use
+    assert workers_affordable(8, 2 * GB, 1 * GB, 1 * GB, 8 * GB, 6 * GB, [1, 2, 4, 8]) == 1    # room only for the first to run it
+    assert workers_affordable(8, 2 * GB, 0, 0, 14 * GB, 6 * GB, range(1, 9)) == 5              # loading alone, no peak: four more
+    assert workers_affordable(8, 2 * GB, 6 * GB, 0, 14 * GB, 6 * GB, range(1, 9)) == 2         # a high loading peak leaves room for one
+    assert workers_affordable(8, 0, 0, 2 * GB, 16 * GB, 6 * GB, range(1, 9)) == 5              # running alone: 8 GB for four more
+    assert workers_affordable(8, 2 * GB, 1 * GB, 1 * GB, 100 * GB, 6 * GB, [1, 2, 4, 8]) == 8  # never more than there are
+    assert workers_affordable(8, 0, 0, 0, 0, 6 * GB, [1, 2, 4, 8]) == 8                        # costs nothing measurable
+    assert workers_affordable(3, 2 * GB, 1 * GB, 1 * GB, 0, 0, [2, 3]) == 1                    # at least one, though 1 is not listed
+
+
+def _lookup():
+    """A program that holds a 40 MB table as a constant, so that loading it costs a measurable amount."""
+    table = np.arange(5_000_000.0)
+    return compile_program(lambda i: (jnp.take(jnp.asarray(table), i),), np.zeros(3, dtype=np.int64), use_cache=False)
+
+
+@pytest.mark.skipif(len(usable_cpus()) < 2, reason="needs two CPUs")
+def test_the_pool_shrinks_when_memory_cannot_hold_a_program_in_every_worker():
+    states, steps = [[np.arange(3.0), np.float64(0)]], [[[np.float64(k)] for k in range(3)]]
+    lookup = _lookup()
+    with Workers(usable_cpus()[:2], reserve=0, available=lambda: 2**50) as roomy:
+        roomy.load("step", _program())
+        roomy.load("lookup", lookup)
+        assert len(roomy) == 2 and roomy.notes == []
+        assert roomy.costs["lookup"]["load"] >= 5_000_000 * 8  # the worker measured what the loaded copy holds: the table at least
+        assert roomy.costs["lookup"]["peak"] >= 0
+        assert roomy.costs["lookup"]["working"] == working_memory(lookup)
+        [(_, [[out]]), _] = roomy.iterate("lookup", [[], []], [[[np.array([0, 7, 4_999_999])]], []], deadline=float("inf"))
+        np.testing.assert_array_equal(out, [0.0, 7.0, 4_999_999.0])
+    # Exactly the memory the first worker needs to run it: none for a second.
+    with Workers(usable_cpus()[:2], reserve=0, available=lambda: working_memory(lookup)) as tight:
+        with pytest.warns(RuntimeWarning, match="going on with 1 of 2 worker processes"):
+            tight.load("lookup", lookup)
+        assert len(tight) == 1 and len(tight.cpus) == 1 and len(tight.notes) == 1
+        [(_, [[out]])] = tight.iterate("lookup", [[]], [[[np.array([3, 1, 2])]]], deadline=float("inf"))   # the one left runs it
+        tight.load("lookup", lookup)                         # loaded already: nothing more happens
+        assert len(tight.notes) == 1
+    np.testing.assert_array_equal(out, [3.0, 1.0, 2.0])
+
+
+def test_a_program_that_could_not_run_even_once_is_refused():
+    def program(x):
+        return (jnp.cumsum(jnp.outer(x, x), axis=0)[-1],)   # needs 2,000 x 2,000 matrices while running: 61 MB
+
+    compiled = compile_program(program, np.ones(2000), use_cache=False)
+    assert working_memory(compiled) >= 2000 * 2000 * 8
+    for executor in (Local(reserve=0, available=lambda: 2**20), Workers(usable_cpus()[:1], reserve=0, available=lambda: 2**20)):
+        with pytest.raises(NotEnoughMemory, match="needs 0.1 GB of working memory to run"):
+            executor.load("big", compiled)
+        executor.close()
+    local = Local(reserve=2**20, available=lambda: 2**30)    # room for it beyond the reserve: loaded
+    local.load("big", compiled)
+    assert local.loaded("big")
+
+
+@pytest.mark.skipif(len(usable_cpus()) < 2, reason="needs two CPUs")
+def test_an_unloaded_program_is_reloaded_without_compiling_and_runs_alike():
+    lookup = _lookup()
+    with Workers(usable_cpus()[:2], reserve=0, available=lambda: 2**50) as workers:
+        workers.load("lookup", lookup)
+        before = workers.iterate("lookup", [[], []], [[[np.array([1, 2, 3])]], [[np.array([4, 5, 6])]]], deadline=float("inf"))
+        workers.unload("lookup")
+        assert workers.loaded("lookup")                      # still known: reloading needs no compiling
+        with pytest.raises(ParallelError, match="not loaded"):
+            workers.iterate("lookup", [[], []], [[[np.array([1, 2, 3])]], []], deadline=float("inf"))
+        workers.reload("lookup")
+        after = workers.iterate("lookup", [[], []], [[[np.array([1, 2, 3])]], [[np.array([4, 5, 6])]]], deadline=float("inf"))
+        workers.unload("never loaded")                       # nothing to do
+    for (_, [[a]]), (_, [[b]]) in zip(before, after):
+        np.testing.assert_array_equal(a, b)
