@@ -1,0 +1,110 @@
+# The data of Rees, Smith and Hall (2015), RBA Research Discussion Paper 2015-07, reassembled from public sources (decision 74):
+# quarterly, 1992Q1 to 2013Q4 (88 quarters), every series demeaned over the sample, as the paper's Section 3.1 says. The data
+# have been revised since, and some series differ from the paper's; every difference is listed here, for the write-up.
+#
+# Differences from the paper's data (Appendix B):
+#   - Foreign GDP: the paper's is trading partners' GDP growth, weighted by GDP at purchasing-power parity (Appendix B; Section
+#     3.1 says by trade), from the RBA, not public. Here: G7 real GDP growth, from the OECD.
+#   - Foreign inflation: the paper's is the G7's average, from the RBA. Here: the OECD's G7 consumer price index, not
+#     seasonally adjusted.
+#   - Foreign interest rates: the paper's F13 table is not published any more. Here: the BIS's policy rates for the United
+#     States, Japan and Germany (to 1998) or the euro area (from 1999), averaged as the paper does. The BIS gives no rate for
+#     Japan while the Bank of Japan's target was not an interest rate (1999Q1 to 2000Q2, 2001Q2 to 2006Q1, 2013Q2 to 2016Q3);
+#     its overnight rate was then close to zero, and zero is used.
+#   - The exchange rate: the RBA's trade-weighted index before 2023 is only in an old spreadsheet format this reader does not
+#     read. Here: the BIS's narrow nominal effective exchange rate for Australia (27 economies), a different basket. A rise is an
+#     appreciation, so the model's depreciation rate is minus its growth.
+#   - Public demand: the sum of two chain-volume series (government consumption and public investment), which are not exactly
+#     additive; the ABS's own public demand series is in another table.
+#   - Value added by sector: the growth of the sum of the sector's industries' chain volumes, where the paper weights each
+#     industry's growth by its share of the sector's value added.
+#   - The national accounts are the June 2026 release; the paper's were those of 2014.
+# The paper's own text and appendices differ on the exchange rate: Section 3.1's list of observed series leaves it out, while
+# Appendix A (equation A57) and Appendix B include it. It is included here.
+sources:
+  - url: https://www.abs.gov.au/statistics/economy/national-accounts/australian-national-accounts-national-income-expenditure-and-product/jun-2026/5206002_Expenditure_Volume_Measures.xlsx
+    sha256: "5f7808a2363b9b1743abc6d557933c79c2474302cef0defdc4c9cf25f5daf47c"
+    sheet: Data1
+    header_row: Series ID
+    columns: {gdp: A2304402X, consumption: A2304081W, private_investment: A2304100T, government_consumption: A2304080V,
+              public_investment: A2304109L}
+    attribution: Australian Bureau of Statistics, 5206.0 Australian National Accounts, June 2026, Table 2 (CC BY 4.0)
+  - url: https://www.abs.gov.au/statistics/economy/national-accounts/australian-national-accounts-national-income-expenditure-and-product/jun-2026/5206006_Industry_GVA.xlsx
+    sha256: "50beff5c0e22d1c8d66fd1f4dff35ee7183feacc94497afe9f8ffa1899f716c4"
+    sheet: Data1
+    header_row: Series ID
+    columns: {agriculture: A2716160J, mining: A2716163R, manufacturing: A2716166W, utilities: A2716175X, construction: A2716179J,
+              wholesale: A2716180T, retail: A2716181V, accommodation: A2716182W, transport: A2716183X, media: A2716188K,
+              finance: A2716189L, real_estate: A2716190W, professional: A2716191X, administrative: A2716585R,
+              public_administration: A2716192A, education: A2716193C, health: A2716194F, arts: A2716195J, other_services: A2716196K,
+              dwellings: A2529209F}
+    attribution: Australian Bureau of Statistics, 5206.0 Australian National Accounts, June 2026, Table 6 (CC BY 4.0)
+  - url: https://www.rba.gov.au/statistics/tables/xls/g01hist.xlsx
+    sha256: "851a1a045c1873aeb2b7e5d1abb55371308356b7c092dfad64b2bc5d303e4484"
+    sheet: Data
+    header_row: Series ID
+    columns: {trimmed_mean: GCPIOCPMTMQP, non_tradables: GCPINTIQP}
+    attribution: Reserve Bank of Australia, statistical table G1 (from ABS data)
+  - url: https://www.rba.gov.au/statistics/tables/xls/f01hist.xlsx
+    sha256: "ac52553cd5c3c832f0e46ada2609329e17e3410fc2c68a3a99c53a384a17b717"
+    sheet: Data
+    header_row: Series ID
+    quarterly: mean
+    columns: {cash_rate: FIRMMCRI}
+    attribution: Reserve Bank of Australia, statistical table F1.1
+  - url: https://www.rba.gov.au/statistics/tables/xls/i01hist.xlsx
+    sha256: "868d26a5cf17174bae5a70c2146a49bb7d8f5cace2ad6fc06ecf55996c09a989"
+    sheet: Data
+    header_row: Series ID
+    columns: {exports: HXEGSCVTOT, resource_exports: HXEGSCVGRE}
+    attribution: Reserve Bank of Australia, statistical table I1 (from ABS data)
+  - url: https://www.rba.gov.au/statistics/tables/xls/i02hist.xlsx
+    sha256: "7f6aac5a0a098a57e62598f3399d0408b2df25236e0fee7043447123e75b1c66"
+    sheet: Data
+    header_row: Series ID
+    quarterly: mean
+    columns: {commodity_prices: GRCPNRSDR}
+    attribution: Reserve Bank of Australia, statistical table I2
+  - url: https://stats.bis.org/api/v1/data/WS_EER/M.N.N.AU?format=csv&startPeriod=1990-01
+    sha256: "ab120f4367c256ea09eefd3f3d20f50b2d63665827cb33b6ea1199b7f19db866"
+    long: {key: REF_AREA, date: TIME_PERIOD, value: OBS_VALUE}
+    quarterly: mean
+    columns: {exchange_rate: AU}
+    attribution: Bank for International Settlements, effective exchange rate indices (narrow, nominal)
+  - url: https://stats.bis.org/api/v1/data/WS_CBPOL/M.US+JP+XM+DE?format=csv&startPeriod=1990-01
+    sha256: "93f6daaf7eb4bd93b8918f21ff5cbb349a6ef12a01a32c36f6cda421a146dd26"
+    long: {key: REF_AREA, date: TIME_PERIOD, value: OBS_VALUE}
+    quarterly: mean
+    columns: {us_rate: US, japan_rate: JP, germany_rate: DE, euro_rate: XM}
+    attribution: Bank for International Settlements, central bank policy rates
+  - url: https://sdmx.oecd.org/public/rest/data/OECD.SDD.TPS,DSD_PRICES@DF_PRICES_ALL,1.0/G7.Q.N.CPI.IX._T.N._Z?startPeriod=1990-Q1&format=csvfile
+    sha256: "4e5efb6a24510ddc33bdb79496fff4c24a286d0fea756b3bbc9d0b4168e31de1"
+    long: {key: REF_AREA, date: TIME_PERIOD, value: OBS_VALUE}
+    columns: {g7_prices: G7}
+    attribution: OECD, consumer price indices (CC BY 4.0)
+  - url: https://sdmx.oecd.org/public/rest/data/OECD.SDD.NAD,DSD_NAMAIN1@DF_QNA_EXPENDITURE_GROWTH_OECD,1.1/Q.Y.G7.S1..B1GQ......G1.?startPeriod=1990-Q1&format=csvfile
+    sha256: "e33a26290243a913c9dc8e8624808a37bf17504ddc7364ea1e0debf0484d7dea"
+    long: {key: REF_AREA, date: TIME_PERIOD, value: OBS_VALUE}
+    columns: {g7_gdp_growth: G7}
+    attribution: OECD, quarterly national accounts, GDP growth (CC BY 4.0)
+series:
+  gdp_growth: 100 * d(log(gdp))
+  c_growth: 100 * d(log(consumption))
+  inve_growth: 100 * d(log(private_investment))
+  g_growth: 100 * d(log(government_consumption + public_investment))
+  y_va_n_growth: 100 * d(log(utilities + construction + retail + media + finance + real_estate + professional + administrative + public_administration + education + health + arts + other_services + dwellings))
+  y_va_m_growth: 100 * d(log(agriculture + manufacturing + transport + wholesale + accommodation))
+  y_va_z_growth: 100 * d(log(mining))
+  y_m_x_growth: 100 * d(log(exports - resource_exports))
+  z_x_growth: 100 * d(log(resource_exports))
+  infl_obs: trimmed_mean
+  infl_n_obs: non_tradables
+  r_obs: cash_rate
+  s_growth: -100 * d(log(exchange_rate))
+  p_star_z_growth: 100 * d(log(commodity_prices))
+  y_star_growth: g7_gdp_growth
+  infl_star_obs: 100 * d(log(g7_prices))
+  r_star_obs: (us_rate + either(japan_rate, 0) + either(germany_rate, euro_rate)) / 3
+sample: {first: 1992Q1, last: 2013Q4}
+demean: true
+attribution: see each source

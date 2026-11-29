@@ -813,3 +813,29 @@ gradient 13 s, once per process; at the posterior mode one likelihood then takes
 tests and sampler benchmarks keep their own JAX cache (`.jax_cache`, ignored by git). `python -m mutatis run --method` now offers
 `mcmc`, the general sampler of decision 43, with `--max-seconds` for its time limit; a test keeps the command's list equal to
 `mutatis.infer.estimate.SAMPLERS`. The automatic choice is unchanged (parked item 2).
+
+**74. A data manifest may assemble a dataset from several public sources; the base model's data are reassembled that way, with
+substitutes where the paper's series are not public (agreed in discussion 2026-11-29).** `sources:` lists files, each pinned
+by its checksum, each naming the columns it supplies (by the row of series identifiers that the ABS and the RBA print above
+their data, or, for the long tables of SDMX services such as the OECD's and the BIS's, by a key column); monthly or daily data
+become quarterly by a stated rule (`quarterly: mean`, `last` or `sum`); `series:` defines each data series as an expression in
+those columns, the same expressions as data-link transforms, generalised from one series `x` to named ones, with
+`either(a, b)` to join a series that stops onto one that starts. When an agency revises a file in place, loading fails on the
+checksum, and updating it, which changes the data, is a deliberate step; a run's record keeps a fingerprint of the data it
+used. Found on the way: the RBA's spreadsheets record their size as one cell, so the reader resets it. The base model's data
+(`demos/rees_smith_hall2015/data.yaml`): 17 series, 1992Q1 to 2013Q4 (the paper's 88 quarters), demeaned, from the ABS (June
+2026 national accounts), the RBA, the BIS and the OECD (FRED, the first choice for the foreign series, did not answer from
+this machine). Its header lists every difference from the paper's data, for the write-up: foreign GDP is the G7's (the
+paper's is trading partners', from the RBA, not public); foreign inflation is the OECD's G7 consumer prices, not seasonally
+adjusted; foreign policy rates are the BIS's for the United States, Japan and Germany or the euro area, with Japan's taken
+as zero where the BIS gives none (while the Bank of Japan's target was not an interest rate); the exchange rate is the
+BIS's narrow effective rate (the RBA's index before 2023 is only in an old spreadsheet format); public demand and the sectors'
+value added are sums of chain volumes, which do not add exactly, where the paper weights growth rates by shares; and the data
+have been revised since 2014. The paper's own text and appendices disagree on whether the exchange rate is observed; it is.
+With the data, the base model gained its measurement errors, each with 10% of its series' variance as the paper says
+(without them GDP growth is an exact weighted sum of the sectors' value added, and the likelihood is minus infinity); their
+sizes come out close to the housing paper's, which suggests the same rule there. At the paper's posterior means the
+log-likelihood is -2471.9 (the paper does not print one to compare). Checked (`tests/measure/test_data.py`): an agency-style
+spreadsheet with a monthly CSV averaged into quarters, long tables, SDMX dates, either(), and the errors for a missing heading,
+a missing name and several rows per quarter; (`tests/test_stage4_rees_smith_hall2015.py`, slow) the base model's data are
+complete and demeaned, with a finite likelihood. Alternative: unpinned sources, with the fingerprint kept only in each run.

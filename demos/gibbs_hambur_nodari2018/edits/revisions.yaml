@@ -327,7 +327,15 @@
 - set_prior: {target: rho_psi, prior: "beta(mean=0.5, sd=0.075)"}
 - set_prior: {target: investment_supply.phik, fixed: 20.0}
 
-# --- Data: measurement errors on most series (the housing paper's sizes); the exchange rate as the trade-weighted index ---------
+# --- Data: the housing paper's measurement errors (on fewer series, with its own sizes); the exchange rate as the trade-weighted index
+- remove_data: {series: gdp_growth}
+- add_data: {series: gdp_growth, link: {observes: "100 * (gdp - gdp(-1) + mu)"}}
+- remove_data: {series: infl_obs}
+- add_data: {series: infl_obs, link: {observes: "100 * infl"}}
+- remove_data: {series: y_star_growth}
+- add_data: {series: y_star_growth, link: {observes: "100 * (y_star - y_star(-1) + mu)"}}
+- remove_data: {series: infl_star_obs}
+- add_data: {series: infl_star_obs, link: {observes: "100 * infl_star"}}
 - remove_data: {series: s_growth}
 - add_data: {series: ntwi_growth, link: {observes: "-100 * S_on_S_lag"}}
 - remove_data: {series: c_growth}

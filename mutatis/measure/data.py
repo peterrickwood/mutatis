@@ -50,6 +50,70 @@ class Dataset:
         return cls(tuple(dates), {name.strip(): values[:, i] for i, name in enumerate(header[start:])})
 
     @classmethod
+    def read_table(cls, rows: list, header_row: "int | str | None" = None, quarterly: str | None = None) -> "Dataset":
+        """A table of rows, as published by statistical agencies: a row naming the columns (the first row; or row `header_row`,
+        counting from 1; or the first row whose first cell is the text `header_row`, such as "Series ID"), then rows whose first
+        cell is a date. Several rows in one quarter (monthly or daily data) are made quarterly by `quarterly`: the mean, last or
+        sum of the values present. The result has every quarter from the first to the last, NaN where there is no value."""
+        if header_row is None:
+            h = 0
+        elif isinstance(header_row, int):
+            h = header_row - 1
+        else:
+            h = next((i for i, r in enumerate(rows) if r and str(r[0]).strip() == header_row), None)
+            if h is None:
+                raise DataError(f"no row starts with {header_row!r}")
+        header = ["" if c is None else str(c).strip() for c in rows[h]]
+        dated = [(q, r) for r in rows[h + 1:] if r and (q := _row_quarter(r[0])) is not None]
+        if not dated:
+            raise DataError("no dated rows below the heading row")
+        by_quarter: dict[str, list] = {}
+        for q, r in dated:
+            by_quarter.setdefault(q, []).append(r)
+        if quarterly is None and any(len(v) > 1 for v in by_quarter.values()):
+            raise DataError("several rows fall in one quarter: say how to make them quarterly (quarterly: mean, last or sum)")
+        if quarterly not in (None, "mean", "last", "sum"):
+            raise DataError(f"quarterly is mean, last or sum, not {quarterly!r}")
+        first, last = min(by_quarter, key=_quarter), max(by_quarter, key=_quarter)
+        dates = quarters(first, (_quarter(last)[0] - _quarter(first)[0]) * 4 + _quarter(last)[1] - _quarter(first)[1] + 1)
+        series = {}
+        for i, name in enumerate(header):
+            if i == 0 or name == "":
+                continue
+            values = []
+            for q in dates:
+                cells = np.array([_number(r[i] if i < len(r) else None, name) for r in by_quarter.get(q, [])])
+                present = cells[~np.isnan(cells)] if cells.size else cells
+                if present.size == 0:
+                    values.append(np.nan)
+                elif quarterly == "last":
+                    values.append(present[-1])
+                elif quarterly == "sum":
+                    values.append(present.sum())
+                else:
+                    values.append(present.mean())
+            series[name] = np.array(values)
+        return cls(dates, series)
+
+    @classmethod
+    def read_long(cls, rows: list, key: str, date: str, value: str, quarterly: str | None = None) -> "Dataset":
+        """A long table, one row per series and date, as SDMX services (the OECD's, the BIS's) give them: the column `key` names
+        the series, `date` its date, `value` its value. Turned into one column per series, then read as `read_table` reads."""
+        header = [str(c).strip() for c in rows[0]]
+        missing = [c for c in (key, date, value) if c not in header]
+        if missing:
+            raise DataError(f"no column(s) {missing} in a long table with columns {header}")
+        k, d, v = (header.index(c) for c in (key, date, value))
+        names = sorted({str(r[k]) for r in rows[1:] if len(r) > max(k, d, v)})
+        cells: dict = {}
+        for r in rows[1:]:
+            if len(r) > max(k, d, v):
+                cells.setdefault(str(r[d]), {})[str(r[k])] = r[v]
+        dates = sorted(cells, key=lambda t: (_row_quarter(t) is None, str(t)))
+        wide = [["date", *names]] + [[t, *(cells[t].get(n) for n in names)] for t in dates]
+        return cls.read_table(wide, None, quarterly)
+
+    @classmethod
     def read_excel(cls, path: "str | Path | io.BytesIO", sheet: str, date_column: str) -> "Dataset":
         """A sheet with one row per quarter: a date column (dates or text such as 1984Q1), then one column per series. A column
         with an empty heading is named "" (so `date_column=""` finds an unnamed date column)."""
@@ -129,6 +193,32 @@ def _as_quarter(value) -> str:
     return str(value)
 
 
+_DATE_FORMATS = ("%Y-%m-%d", "%d-%b-%Y", "%d/%m/%Y", "%b-%Y", "%Y-%m-%d %H:%M:%S")
+
+
+def _row_quarter(value) -> str | None:
+    """The quarter a table row's first cell dates it to, or None when the cell is not a date (a note, a blank)."""
+    import datetime
+
+    if value is None:
+        return None
+    if hasattr(value, "month"):
+        return _as_quarter(value)
+    text = str(value).strip()
+    if len(text) == 6 and text[4] == "Q" and text[:4].isdigit() and text[5] in "1234":
+        return text
+    if len(text) == 7 and text[4:6] == "-Q" and text[:4].isdigit() and text[6] in "1234":     # 1990-Q1 (SDMX quarters)
+        return text[:4] + "Q" + text[6]
+    if len(text) == 7 and text[4] == "-" and text[:4].isdigit() and text[5:].isdigit():       # 1990-01 (SDMX months)
+        return f"{text[:4]}Q{(int(text[5:]) - 1) // 3 + 1}"
+    for form in _DATE_FORMATS:
+        try:
+            return _as_quarter(datetime.datetime.strptime(text, form))
+        except ValueError:
+            continue
+    return None
+
+
 def _quarter(text: str) -> tuple[int, int]:
     try:
         year, quarter = text.split("Q")
@@ -153,14 +243,21 @@ class Arranged:
 
 
 def transform_series(text: str | None, x: np.ndarray) -> np.ndarray:
-    """Apply a transform written as an expression in the raw series `x`, such as "100 * log(x)" or "d(log(x))".
-
-    Allowed: numbers, x, x(-k) (the series k periods earlier, NaN before the start), d(...) for the change from the previous
-    period, + - * / ^, and log, exp, sqrt, abs.
-    """
+    """Apply a transform written as an expression in the raw series `x`, such as "100 * log(x)" or "d(log(x))"."""
     if text is None:
         return x
-    return np.asarray(_transform(parse_expression(text), np.asarray(x, dtype=float)), dtype=float) * np.ones(len(x))
+    return evaluate_series(text, {"x": np.asarray(x, dtype=float)})
+
+
+def evaluate_series(text: str, columns: dict[str, np.ndarray]) -> np.ndarray:
+    """A series written as an expression in named series of equal length, such as "100 * d(log(gdp))" or "public / gdp".
+
+    Allowed: numbers, the names, name(-k) (the series k periods earlier, NaN before the start), d(...) for the change from the
+    previous period, + - * / ^, log, exp, sqrt, abs, and either(a, b): a where it has a value, otherwise b (to join a series
+    that stops onto one that starts, such as Germany's policy rate before 1999 and the euro area's after).
+    """
+    n = len(next(iter(columns.values())))
+    return np.asarray(_transform(parse_expression(text), columns), dtype=float) * np.ones(n)
 
 
 def _lagged(values, k: int):
@@ -170,29 +267,35 @@ def _lagged(values, k: int):
     return out
 
 
-def _transform(expr: Expr, x: np.ndarray):
+def _transform(expr: Expr, columns: dict[str, np.ndarray]):
     match expr:
         case Num(value=value):
             return float(value)
-        case Name(id="x"):
-            return x
+        case Name(id=name):
+            if name not in columns:
+                raise DataError(f"{name!r} is not one of the series this expression may use: {sorted(columns)}")
+            return columns[name]
         case Shift(base=base, lag=lag):
-            k = int(_transform(lag, x))
+            k = int(_transform(lag, columns))
             if k > 0:
                 raise DataError("a transform cannot look into the future")
-            return _lagged(_transform(base, x), -k)
+            return _lagged(_transform(base, columns), -k)
         case Unary(op=op, operand=operand):
-            value = _transform(operand, x)
+            value = _transform(operand, columns)
             return -value if op == "-" else value
         case Binary(op=op, left=left, right=right):
-            a, b = _transform(left, x), _transform(right, x)
+            a, b = _transform(left, columns), _transform(right, columns)
             return {"+": np.add, "-": np.subtract, "*": np.multiply, "/": np.divide, "^": np.power}[op](a, b)
         case Call(func="d", args=(inner,)):
-            value = _transform(inner, x)
+            value = _transform(inner, columns)
             return value - _lagged(value, 1)
+        case Call(func="either", args=(first, second)):
+            a, b = _transform(first, columns), _transform(second, columns)
+            return np.where(np.isnan(a), b, a)
         case Call(func=func, args=(inner,)) if func in ("log", "exp", "sqrt", "abs"):
-            return getattr(np, func)(_transform(inner, x))
-    raise DataError("a transform may use only x, x(-k), numbers, d(...), + - * / ^, log, exp, sqrt and abs")
+            return getattr(np, func)(_transform(inner, columns))
+    raise DataError(f"a transform may use only {', '.join(sorted(columns))}, their earlier values (name(-k)), numbers, d(...), "
+                    "either(a, b), + - * / ^, log, exp, sqrt and abs")
 
 
 def arrange(system: System, dataset: Dataset, links: dict) -> Arranged:

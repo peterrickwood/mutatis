@@ -140,3 +140,88 @@ values:
     (tmp_path / "manifest.yaml").write_text((tmp_path / "manifest.yaml").read_text().replace("mean_of: a,", "mean_of: missing,"))
     with pytest.raises(DataError, match="no series 'missing'"):
         manifest.load_manifest(tmp_path / "manifest.yaml")
+
+
+def test_several_sources_as_agencies_publish_them(tmp_path, monkeypatch):
+    """Decision 74: a quarterly spreadsheet with notes above the row of series identifiers, and a monthly CSV made quarterly by
+    its mean; columns named for the manifest, and series computed from them across sources, on common quarters."""
+    import datetime
+
+    import openpyxl
+
+    book = openpyxl.Workbook()
+    sheet = book.active
+    sheet.title = "Data1"
+    for row in [("Gross domestic product", "Public final demand"), ("Unit", "$ Millions", "$ Millions"), ("Series Type", "Seasonally Adjusted", "Seasonally Adjusted"),
+                ("Series ID", "A230", "A231"), (datetime.datetime(1999, 3, 1), 100.0, 20.0), (datetime.datetime(1999, 6, 1), 102.0, 21.0),
+                (datetime.datetime(1999, 9, 1), 103.0, 22.0)]:
+        sheet.append(row)
+    book.save(tmp_path / "accounts.xlsx")
+    (tmp_path / "rates.csv").write_text("Title,Cash rate\nSeries ID,FIRM\n01-Mar-1999,4.0\n01-Apr-1999,4.5\n01-May-1999,5.0\n01-Jun-1999,5.5\n"
+                                        "01-Jul-1999,6.0\n01-Oct-1999,7.0\n")
+    checksums = {name: hashlib.sha256((tmp_path / name).read_bytes()).hexdigest() for name in ("accounts.xlsx", "rates.csv")}
+    monkeypatch.setenv("MUTATIS_CACHE", str(tmp_path / "cache"))
+    text = f"""
+sources:
+  - url: {(tmp_path / 'accounts.xlsx').as_uri()}
+    sha256: "{checksums['accounts.xlsx']}"
+    sheet: Data1
+    header_row: Series ID
+    columns: {{gdp: A230, public: A231}}
+  - url: {(tmp_path / 'rates.csv').as_uri()}
+    sha256: "{checksums['rates.csv']}"
+    header_row: Series ID
+    quarterly: mean
+    columns: {{cash: FIRM}}
+series:
+  gdp_growth: 100 * d(log(gdp))
+  public_share: public / gdp
+  real_rate: cash - 100 * d(log(gdp))
+"""
+    (tmp_path / "manifest.yaml").write_text(text)
+    data = manifest.load_manifest(tmp_path / "manifest.yaml")
+    assert data.dates == ("1999Q1", "1999Q2", "1999Q3", "1999Q4")
+    np.testing.assert_allclose(data.series["gdp_growth"][1:3], 100 * np.log([102 / 100, 103 / 102]))
+    assert np.isnan(data.series["gdp_growth"][0]) and np.isnan(data.series["gdp_growth"][3])
+    np.testing.assert_allclose(data.series["public_share"][:3], [0.2, 21 / 102, 22 / 103])
+    np.testing.assert_allclose(data.series["real_rate"][1], 5.0 - 100 * np.log(1.02))   # April to June average 5.0
+    (tmp_path / "manifest.yaml").write_text(text.replace("    quarterly: mean\n", ""))
+    with pytest.raises(DataError, match="several rows fall in one quarter"):
+        manifest.load_manifest(tmp_path / "manifest.yaml")
+    (tmp_path / "manifest.yaml").write_text(text.replace("cash: FIRM", "cash: FIRMX"))
+    with pytest.raises(DataError, match="no column headed 'FIRMX'"):
+        manifest.load_manifest(tmp_path / "manifest.yaml")
+    (tmp_path / "manifest.yaml").write_text(text.replace("public / gdp", "public / gross"))
+    with pytest.raises(DataError, match="'gross' is not one of the series"):
+        manifest.load_manifest(tmp_path / "manifest.yaml")
+
+
+def test_a_long_table_and_joining_a_series_that_stops_onto_one_that_starts(tmp_path, monkeypatch):
+    """SDMX services give one row per series and date, unsorted, with dates such as 1998-12 (a month) or 1998-Q4; either(a, b)
+    joins a series that stops onto one that starts (Germany's policy rate to 1998, the euro area's from 1999)."""
+    (tmp_path / "rates.csv").write_text("FREQ,REF_AREA,TIME_PERIOD,OBS_VALUE\nM,XM,1999-01,3.0\nM,DE,1998-12,3.3\nM,DE,1998-11,3.3\n"
+                                        "M,XM,1999-02,3.0\nM,US,1998-11,5.0\nM,US,1998-12,4.75\nM,US,1999-01,4.75\nM,US,1999-02,4.75\n")
+    (tmp_path / "prices.csv").write_text("REF_AREA,TIME_PERIOD,OBS_VALUE\nG7,1999-Q1,101.0\nG7,1998-Q4,100.0\n")
+    sums = {n: hashlib.sha256((tmp_path / n).read_bytes()).hexdigest() for n in ("rates.csv", "prices.csv")}
+    monkeypatch.setenv("MUTATIS_CACHE", str(tmp_path / "cache"))
+    (tmp_path / "manifest.yaml").write_text(f"""
+sources:
+  - url: {(tmp_path / 'rates.csv').as_uri()}
+    sha256: "{sums['rates.csv']}"
+    long: {{key: REF_AREA, date: TIME_PERIOD, value: OBS_VALUE}}
+    quarterly: mean
+    columns: {{us: US, germany: DE, euro: XM}}
+  - url: {(tmp_path / 'prices.csv').as_uri()}
+    sha256: "{sums['prices.csv']}"
+    long: {{key: REF_AREA, date: TIME_PERIOD, value: OBS_VALUE}}
+    columns: {{g7_prices: G7}}
+series:
+  europe: either(germany, euro)
+  average: (us + either(germany, euro)) / 2
+  inflation: 100 * d(log(g7_prices))
+""")
+    data = manifest.load_manifest(tmp_path / "manifest.yaml")
+    assert data.dates == ("1998Q4", "1999Q1")
+    np.testing.assert_allclose(data.series["europe"], [3.3, 3.0])
+    np.testing.assert_allclose(data.series["average"], [(4.875 + 3.3) / 2, (4.75 + 3.0) / 2])
+    np.testing.assert_allclose(data.series["inflation"][1], 100 * np.log(1.01))

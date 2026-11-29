@@ -11,6 +11,8 @@ Run: .venv/bin/python -m pytest -m slow -s tests/test_stage4_rees_smith_hall2015
   other-tradeables labour and capital shares on a grid of 0.005 does better (decision 68).
 - Total hours and the level of foreign demand for other tradeables only set units: changing them moves no share and no
   coefficient of the solved model.
+- Its data, reassembled from public sources (demos/rees_smith_hall2015/data.yaml, decision 74; needs network access the first
+  time): all 17 series over the paper's 88 quarters, demeaned, and a finite likelihood at the paper's posterior means.
 """
 
 from pathlib import Path
@@ -111,3 +113,19 @@ def test_values_that_only_set_units_change_nothing(model, solved, name, value):
         np.testing.assert_allclose(share, base[row], atol=1e-12)
     np.testing.assert_allclose(np.asarray(linear.P), np.asarray(solved[2].P), atol=1e-11)
     np.testing.assert_allclose(np.asarray(linear.Q), np.asarray(solved[2].Q), atol=1e-13)
+
+
+def test_the_public_data_and_a_finite_likelihood(model):
+    from mutatis.measure.manifest import load_manifest
+    from mutatis.versions.pipeline import prepare
+
+    data = load_manifest(MODEL.parent / "data.yaml")
+    assert len(data.dates) == 88 and (data.dates[0], data.dates[-1]) == ("1992Q1", "2013Q4")
+    assert set(model.data) <= set(data.series)
+    for name in model.data:
+        assert not np.isnan(data.series[name]).any(), name
+        np.testing.assert_allclose(np.mean(data.series[name]), 0.0, atol=1e-12)
+    problem = prepare(model, data)
+    log_prior, log_likelihood = problem.log_densities(problem.layout.unconstrain({k: jnp.asarray(v, dtype=float) for k, v in POSTERIOR_MEANS.items()}))
+    print(f"\n   at the posterior means: log likelihood {float(log_likelihood):.3f}, log prior {float(log_prior):.3f}")
+    assert np.isfinite(float(log_likelihood)) and np.isfinite(float(log_prior))

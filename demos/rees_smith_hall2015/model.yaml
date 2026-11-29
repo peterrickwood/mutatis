@@ -18,8 +18,10 @@
 # 0.6 and 0.32), the pair that comes closest to Table 2. Two values only set units (they move no share): foreign demand for
 # other tradeables (Table 1's 2.5) and total hours, here one third (the paper sets the hours weight to match average hours but
 # does not give them); foreign inflation in the long run is taken equal to domestic inflation (not given).
-# Not yet: the measurement errors (the paper sets each one's variance to 10% of its series' variance, except the two interest
-# rates), which need the data.
+# Measurement errors: on every series but the two interest rates, each with a variance of 10% of its series' variance, as the
+# paper says; computed from the reassembled public data (data.yaml), so they are not the paper's own numbers, which it does not
+# print. Without them GDP growth would be an exact weighted sum of the three sectors' value-added growth, and the likelihood
+# would be minus infinity.
 #
 # Names follow the housing model's: sectors n (non-traded), m (other tradeables), z (resources); f is imports. Shocks enter
 # divided by 100, with standard deviations in per cent, as in the paper's tables. Steady-state values end in _ss.
@@ -485,20 +487,20 @@ blocks:
       - "p_star_z = rho_p_star_z * p_star_z(-1) + rho_z_y * eps_y_star / 100 + eps_p_star_z / 100"
 
 data:   # A46 to A61, and public demand (in Appendix B's list of series, not in Appendix A)
-  gdp_growth:      {observes: "100 * (gdp - gdp(-1) + mu)"}
-  c_growth:        {observes: "100 * (c - c(-1) + mu)"}
-  inve_growth:     {observes: "100 * (investment - investment(-1) + mu)"}
-  g_growth:        {observes: "100 * (g - g(-1) + mu)"}
-  y_va_n_growth:   {observes: "100 * (y_va[n] - y_va[n](-1) + mu)"}
-  y_va_m_growth:   {observes: "100 * (y_va[m] - y_va[m](-1) + mu)"}
-  y_va_z_growth:   {observes: "100 * (y_va[z] - y_va[z](-1) + mu)"}
-  y_m_x_growth:    {observes: "100 * (y_x_m - y_x_m(-1) + mu)"}
-  z_x_growth:      {observes: "100 * (z_x - z_x(-1) + mu)"}
-  infl_obs:        {observes: "100 * infl"}
-  infl_n_obs:      {observes: "100 * infl_p[n]"}
+  gdp_growth:      {observes: "100 * (gdp - gdp(-1) + mu)", error: "normal(0, 0.18)"}
+  c_growth:        {observes: "100 * (c - c(-1) + mu)", error: "normal(0, 0.186)"}
+  inve_growth:     {observes: "100 * (investment - investment(-1) + mu)", error: "normal(0, 1.2)"}
+  g_growth:        {observes: "100 * (g - g(-1) + mu)", error: "normal(0, 0.78)"}
+  y_va_n_growth:   {observes: "100 * (y_va[n] - y_va[n](-1) + mu)", error: "normal(0, 0.167)"}
+  y_va_m_growth:   {observes: "100 * (y_va[m] - y_va[m](-1) + mu)", error: "normal(0, 0.391)"}
+  y_va_z_growth:   {observes: "100 * (y_va[z] - y_va[z](-1) + mu)", error: "normal(0, 0.727)"}
+  y_m_x_growth:    {observes: "100 * (y_x_m - y_x_m(-1) + mu)", error: "normal(0, 1.25)"}
+  z_x_growth:      {observes: "100 * (z_x - z_x(-1) + mu)", error: "normal(0, 1.27)"}
+  infl_obs:        {observes: "100 * infl", error: "normal(0, 0.0605)"}
+  infl_n_obs:      {observes: "100 * infl_p[n]", error: "normal(0, 0.112)"}
   r_obs:           {observes: "400 * r"}
-  s_growth:        {observes: "100 * S_on_S_lag"}
-  p_star_z_growth: {observes: "100 * (p_star_z - p_star_z(-1))"}
-  y_star_growth:   {observes: "100 * (y_star - y_star(-1) + mu)"}
-  infl_star_obs:   {observes: "100 * infl_star"}
+  s_growth:        {observes: "100 * S_on_S_lag", error: "normal(0, 1.27)"}
+  p_star_z_growth: {observes: "100 * (p_star_z - p_star_z(-1))", error: "normal(0, 2.04)"}
+  y_star_growth:   {observes: "100 * (y_star - y_star(-1) + mu)", error: "normal(0, 0.168)"}
+  infl_star_obs:   {observes: "100 * infl_star", error: "normal(0, 0.138)"}
   r_star_obs:      {observes: "400 * r_star"}
