@@ -16,7 +16,8 @@ import pytest
 import scipy.stats as ss
 
 from mutatis.infer.evidence import evidence
-from mutatis.infer.mcmc import (MAX_WINDOW, MCMCError, NotConvergedWarning, Reference, _Climber, _climb_one, _convergence, _FixedLength,
+from mutatis.infer.mcmc import (CALL_SECONDS, CHUNK, MAX_WINDOW, MCMCError, NotConvergedWarning, Reference, _call_sizes, _Climber,
+                                _climb_one, _convergence, _FixedLength,
                                 _group_peaks, _plan, _Record, _respace, _Runner, _Sampler, _Search, _search_statement, _UntilConverged,
                                 _welford_final, _windows, hardware, mcmc, nuts, split_rhat)
 from mutatis.numerics.parallel import Local, compile_program
@@ -287,6 +288,33 @@ def test_exact_ladder_round_trips_match_the_formula():
     expected = 4 * 4000 / (2 + 2 * np.sum((1 - accept) / accept))  # 4 replicas
     trips = posterior.diagnostics["round_trips"]
     assert abs(trips - expected) < 5 * np.sqrt(expected), (trips, expected)
+
+
+def test_calls_are_sized_from_the_time_a_scan_takes():
+    assert _call_sizes(5, None) == [1] and _call_sizes(0, None) == []   # unknown: one scan, to measure it
+    assert _call_sizes(60, 0.001) == [CHUNK, CHUNK, 10]                 # fast scans: full calls, the last cut to what is left
+    assert _call_sizes(10, CALL_SECONDS / 4) == [4, 4, 2]               # about CALL_SECONDS per call
+    assert _call_sizes(3, 3 * CALL_SECONDS) == [1, 1, 1]                # a scan longer than CALL_SECONDS: the limit is checked after each
+
+
+def test_how_scans_are_split_into_calls_does_not_change_the_draws(monkeypatch):
+    """Calls of one scan each and calls of CHUNK scans give the same draws, to the last bit: so a run's draws follow from its
+    seed, whatever the machine's speed did to the calls' sizes."""
+    import mutatis.infer.mcmc as mcmc_module
+
+    target = _normal_target(d=3)
+    log_target = lambda z: target.log_prior(z) + target.log_likelihood(z)
+    start = jax.vmap(target.draw_prior)(jax.random.split(jax.random.key(100), 4))
+    runs, sizes = [], []
+    monkeypatch.setattr(mcmc_module, "_call_sizes", lambda *a: sizes[-1].extend(s := _call_sizes(*a)) or s)
+    for seconds in (0.0, 1e9):      # 0: every call one scan; 1e9: calls of CHUNK scans after the first
+        monkeypatch.setattr(mcmc_module, "CALL_SECONDS", seconds)
+        sizes.append([])
+        sampler = _Sampler(target.size, "nuts", Reference("prior", target.log_prior, target.draw_prior), target.log_likelihood, log_target, 0.8, 10, 10)
+        runs.append(sampler.run(jax.random.key(0), start, jnp.ones(target.size), 3, False, 64, _FixedLength(100, 60)))
+    assert set(sizes[0]) == {1} and max(sizes[1]) == CHUNK and sum(sizes[0]) == sum(sizes[1])
+    np.testing.assert_array_equal(runs[0].particles, runs[1].particles)
+    assert runs[0].diagnostics["round_trips"] == runs[1].diagnostics["round_trips"]
 
 
 def test_exact_ladder_respacing_evens_out_the_exchanges():

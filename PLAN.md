@@ -237,8 +237,10 @@ Accepted when: both published models are reproduced and the step from one to the
   measurement errors (decision 74). Done 2026-11-29: memory (decisions 75 to 77): worker processes only as many as memory
   holds, counting loading and running; programs unloaded when not needed; the peak search and Pathfinder rewritten to hold far
   less at once, the same method; XLA's matrix products kept off the YNNPACK library, whose memory grows in pinned processes
-  (about 30% slower gradients). Under way: the housing model's mutatis version estimated with the general sampler, on all 8
-  workers (started 2026-11-29 10:25, 8-hour limit; its first two runs ran out of memory). Still to do:
+  (about 30% slower gradients). The housing model's mutatis version, estimated with the general sampler on all 8 workers
+  (2026-11-29, 8-hour limit; its first two runs ran out of memory), ran with flat memory but did not stop at its limit, and
+  was stopped 1 h 55 min past it, probably still in its first warm-up window: the time limit is now checked between scans
+  (decision 78). Whether the sampler can estimate a model this costly at all is for the sampler discussion. Still to do:
   the base model's estimation (parked item 3; at the housing model's mode one likelihood takes 0.15 s and its gradient 0.55 s on
   this machine's 8 CPUs).
 - Found while starting on the calibration (`docs/design/stage4-gate.md`, Section 6.3): the housing model's steady-state system

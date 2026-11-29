@@ -942,3 +942,27 @@ the setting may go). Cause inside YNNPACK not found; not reported upstream. Alte
 64 KB mappings set for workers, and a limit on how much each call computes (faster, more machinery, and it depends on the
 size of the memory held per gradient); workers not pinned (YNNPACK then holds nothing, but unpinned processes are slower,
 decision 42; the combination not measured).
+
+**78. The sampler checks its time limit about every 10 seconds, or after every scan when one scan takes longer; its draws no
+longer depend on how the scans are split into calls (2026-11-29; agreed in discussion the same day).** The third run of the
+housing model (8-hour limit, started 10:25, with decisions 75 to 77 in place) was still running at 20:20, 1 h 55 min past its
+limit, and was stopped. The limit was checked only between compiled calls of 25 scans, and on this model one call can take
+hours: NUTS takes up to 1,023 gradient steps a scan, each worker moves 7 rungs of its ladder together (so a scan waits for the
+longest of 7 trajectories), and a gradient costs 0.43 s: at worst about 51 minutes a scan and 21 hours a call. Memory stayed
+at exactly 11,034 MB from 12:11, when the sampling program loaded, to the stop. A change of rung count after the first warm-up
+window would have loaded a new program, so the run probably never finished that window (75 scans), but this was not confirmed
+directly. Settled: a call runs `count` scans (at most `CHUNK`, 25), given at run time; the places past `count` are skipped by
+a branch, so one compiled program serves every size. Calls are sized from the last call's time per scan to take about
+`CALL_SECONDS` (10 s), and at least one scan; a program's first call runs one scan, to measure it. Scan s draws from
+fold_in(key, s), not from a split of each call's key, so the draws do not depend on the calls' sizes (checked bit for bit:
+calls of 1 scan against calls of 25). Warm-up windows and sampling blocks now run exactly the scans planned, not rounded up to
+a multiple of 25. As before, at least one call is made, so a run out of time still returns some draws. The same seed gives
+different draws than before this change. Measured on a target made slow on purpose (five normal means, each density evaluation
+also doing 40 products of 120 x 120 matrices; one process, 8 rungs, starts from the prior) with a 40 s limit: the run took
+161.7 s before this change and 53.4 s after. A run can still overrun by up to one call, and a call can be one scan, which
+cannot be interrupted: on the housing model, up to about 51 minutes by the estimate above. Not changed: the peak search's
+batches of 8 climbs, checked only between batches (parked item 5). The underlying problem, a sampler that can need hundreds of
+gradients a scan on a model whose gradient costs 0.43 s, is for the sampler discussion (parked items 2, 4 and 5).
+Alternatives: reading the clock inside the compiled call through a callback to Python, which is finer but untried in programs
+serialized and sent to worker processes; chunk programs compiled for several lengths, which means one compile for each length
+(minutes each on this model).

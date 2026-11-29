@@ -95,7 +95,8 @@ SAME_PEAK = 0.01              # certified points closer than this (squared dista
 ESCALATE_AFTER = 1000         # warm-up scans in slow windows after which chains that still disagree get a ladder
 DENSE_LIMIT = 200             # full mass matrix up to this many unknowns
 SEARCH_LIMIT = 200            # no peak search above this many unknowns (the certificate needs the full Hessian)
-CHUNK = 25                    # scans per compiled call; the time limit is checked between calls
+CHUNK = 25                    # the most scans per compiled call; the time limit is checked between calls
+CALL_SECONDS = 10.0           # calls run as many scans as take about this long (from the last call's time per scan), at least one
 FIRST_WINDOW, FIRST_SLOW_WINDOW, LAST_WINDOW = 75, 25, 50
 FIRST_BLOCK, MIN_BLOCK = 100, 100
 MAX_KEPT = 10_000             # draws kept per chain; past this the kept draws are thinned (every second one), so memory is bounded
@@ -734,6 +735,15 @@ class _FixedLength:
 
 # ---------------------------------------------------------------------------------------------------------------- sampler
 
+def _call_sizes(n_scans: int, seconds_per_scan: float | None) -> list[int]:
+    """How many scans each compiled call of a chunk program runs, for `n_scans` scans: while a scan's time is not known, one
+    call of one scan (to measure it); then as many as take about CALL_SECONDS, at least one and at most CHUNK."""
+    if seconds_per_scan is None:
+        return [1] if n_scans > 0 else []
+    size = int(min(CHUNK, max(1, CALL_SECONDS // max(seconds_per_scan, 1e-9))))
+    return [min(size, n_scans - i) for i in range(0, n_scans, size)]
+
+
 def _take_replicas(carry, part: slice):
     """The carry of some of the replicas (the betas and the draw count are shared)."""
     z, step_size, inv_mass, da, betas, labels, last_end, trips, sums = carry
@@ -809,7 +819,7 @@ class _Sampler:
         self.hmc_max_steps, self.random_walk_steps, self.dense = hmc_max_steps, random_walk_steps, dense
         self.names = names or tuple(f"z[{i}]" for i in range(size))
         self.logp_batch = logp_batch if logp_batch is not None else jax.jit(jax.vmap(log_target))
-        self._chunk_fns, self._out_keys = {}, {}
+        self._chunk_fns, self._out_keys, self._scan_seconds = {}, {}, {}   # _scan_seconds: program -> the last call's time per scan
         self.runner, self.climber = runner if runner is not None else _Runner(Local()), climber
 
     # one chain, one scan ---------------------------------------------------------------------------------------------
@@ -911,10 +921,13 @@ class _Sampler:
             return (z, step_size, inv_mass, da, betas, labels, last_end, trips, sums), out
 
         @jax.jit
-        def chunk(carry, key, start, adapt, accumulate):
-            keys = jax.random.split(key, length)
-            parity = (start + jnp.arange(length)) % 2
-            return jax.lax.scan(lambda c, x: scan_one(c, x, adapt, accumulate), carry, (keys, parity))
+        def chunk(carry, key, start, count, adapt, accumulate):
+            """Scans number `start` to `start + count - 1` (`count` at most `length`); the outputs of the remaining places
+            are zeros. Scan s draws from fold_in(key, s), so how the scans are split into calls does not change the draws."""
+            one = lambda c, s: scan_one(c, (jax.random.fold_in(key, s), s % 2), adapt, accumulate)
+            shapes = jax.eval_shape(lambda c: one(c, start)[1], carry)
+            skip = lambda c, s: (c, jax.tree.map(lambda a: jnp.zeros(a.shape, a.dtype), shapes))
+            return jax.lax.scan(lambda c, i: jax.lax.cond(i < count, one, skip, c, start + i), carry, jnp.arange(length))
 
         self._chunk_fns[cache_key] = chunk
         return chunk
@@ -947,9 +960,8 @@ class _Sampler:
 
         def run_scans(carry, n_scans, adapt, accumulate):
             """Chunks until n_scans are done or time runs out. Returns the carry, the chunks' outputs, and whether time ran out."""
-            keys = [next_key() for _ in range(-(-n_scans // CHUNK))]
-            carry, outs, out_of_time = self._run_chunks(carry, keys, state["scan"], adapt, accumulate, rule.wall_deadline())
-            state["scan"] += CHUNK * len(outs)
+            carry, outs, out_of_time = self._run_chunks(carry, next_key(), state["scan"], n_scans, adapt, accumulate, rule.wall_deadline())
+            state["scan"] += sum(np.asarray(o["top"]).shape[0] for o in outs)
             cost["gradients"] += int(sum(np.sum(o["grads"]) for o in outs))
             cost["densities"] += int(sum(np.sum(o["densities"]) for o in outs))
             return carry, outs, out_of_time or rule.out_of_time()
@@ -1030,9 +1042,12 @@ class _Sampler:
         cost["sampling_seconds"] = time.monotonic() - began
         return self._result(record, betas, step_size, cost, history, track, rule, "sampling", verdict=verdict)
 
-    def _run_chunks(self, carry, keys, first_scan, adapt, accumulate, deadline):
-        """Chunks of scans, with the replicas split equally over the processes (one process: all of them here). The chunk
-        program is compiled once, here, for one process's share of the replicas."""
+    def _run_chunks(self, carry, key, first_scan, n_scans, adapt, accumulate, deadline):
+        """`n_scans` scans from scan number `first_scan`, in compiled calls, with the replicas split equally over the processes
+        (one process: all of them here), stopping between calls once `deadline` (wall-clock time) has passed. The chunk program
+        is compiled once, here, for one process's share of the replicas. Calls are sized by `_call_sizes` from the time a scan
+        took in the last call, so that the time limit is checked about every CALL_SECONDS, or after every scan when one scan
+        takes longer. Returns the carry, each call's outputs, and whether time ran out."""
         executor = self.runner.executor
         R, n_rungs = carry[0].shape[0], len(carry[4])
         while True:   # loading a program can shrink the pool for lack of memory, which changes each process's share: then again
@@ -1048,28 +1063,41 @@ class _Sampler:
                 executor.reload(name)
             else:
                 chunk = self._chunk_fn(n_rungs, CHUNK)
-                out_keys = sorted(jax.eval_shape(chunk, parts[0], jax.random.key(0), 0, True, True)[1])
+                out_keys = sorted(jax.eval_shape(chunk, parts[0], jax.random.key(0), 0, 1, True, True)[1])
 
                 def flat(*args, chunk=chunk, treedef=treedef, out_keys=out_keys):
-                    new, out = chunk(jax.tree.unflatten(treedef, args[:-4]), jax.random.wrap_key_data(args[-4]), *args[-3:])
+                    new, out = chunk(jax.tree.unflatten(treedef, args[:-5]), jax.random.wrap_key_data(args[-5]), *args[-4:])
                     return tuple(jax.tree.leaves(new)) + tuple(out[k] for k in out_keys)
 
                 raw = np.asarray(jax.random.key_data(jax.random.key(0)))
-                self.runner.ensure(name, flat, *leaves, raw, np.int64(0), np.bool_(True), np.bool_(True))
+                self.runner.ensure(name, flat, *leaves, raw, np.int64(0), np.int64(1), np.bool_(True), np.bool_(True))
                 self._out_keys[name] = out_keys
             if len(executor) == W:
                 break
-        steps = [[[np.asarray(jax.random.key_data(jax.random.fold_in(key, k))), np.int64(first_scan + i * CHUNK), np.bool_(adapt),
-                   np.bool_(accumulate)] for i, key in enumerate(keys)] for k in range(W)]
-        results = executor.iterate(name, [jax.tree.leaves(p) for p in parts], steps, deadline)
-        done = min(len(outputs) for _, outputs in results)
-        carry = _join_replicas([jax.tree.unflatten(treedef, state) for state, _ in results])
-        outs = []
-        for i in range(done):
-            pieces = [[outputs[i][j] for _, outputs in results] for j in range(len(self._out_keys[name]))]
-            outs.append({k: (np.concatenate(p, axis=1) if p[0].ndim >= 2 else np.sum(p, axis=0))
-                         for k, p in zip(self._out_keys[name], pieces)})
-        return carry, outs, done < len(keys)
+        keys = [np.asarray(jax.random.key_data(jax.random.fold_in(key, k))) for k in range(W)]
+        states, outs, done = [jax.tree.leaves(p) for p in parts], [], 0
+        while done < n_scans:
+            if done and time.time() > deadline:   # one call at least, as a worker takes one step at least: some draws to return
+                break
+            sizes = _call_sizes(n_scans - done, self._scan_seconds.get(name))
+            starts = first_scan + done + np.cumsum([0] + sizes[:-1])
+            steps = [[[keys[k], np.int64(s), np.int64(n), np.bool_(adapt), np.bool_(accumulate)] for s, n in zip(starts, sizes)]
+                     for k in range(W)]
+            tic = time.monotonic()
+            results = executor.iterate(name, states, steps, deadline)
+            taken = min(len(outputs) for _, outputs in results)
+            if taken:
+                self._scan_seconds[name] = (time.monotonic() - tic) / sum(sizes[:taken])
+            states = [state for state, _ in results]
+            for i in range(taken):   # each call's outputs, cut to the scans it ran and joined over the processes
+                pieces = [[outputs[i][j][:sizes[i]] for _, outputs in results] for j in range(len(self._out_keys[name]))]
+                outs.append({k: (np.concatenate(p, axis=1) if p[0].ndim >= 2 else np.sum(p, axis=0))
+                             for k, p in zip(self._out_keys[name], pieces)})
+            done += sum(sizes[:taken])
+            if taken < len(sizes):
+                break
+        carry = _join_replicas([jax.tree.unflatten(treedef, state) for state in states])
+        return carry, outs, done < n_scans
 
     def _peaks_among_chains(self, draws, positions, rhat: float, deadline: float):
         """How many separate peaks the chains are in, checked only when they disagree (R-hat over the window at least the
