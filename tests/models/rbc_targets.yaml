@@ -1,8 +1,8 @@
-# The real business cycle toy (rbc.yaml), calibrated: the discount factor and the depreciation rate are not given but computed by
-# a calibration block, so that the model's resting point has a given real interest rate and a given investment share of output.
+# The real business cycle toy (rbc.yaml) with long-run targets: the discount factor and the depreciation rate are not given but
+# computed by a long-run block, so that the model's resting point has a given real interest rate and a given investment share of output.
 # The capital share is estimated, so the computed parameters move with it at every draw. Closed form: beta = 1 / (1 + r),
 # delta = s r / (alpha - s), and capital k with alpha k^(alpha - 1) = r + delta.
-model: rbc_calibrated
+model: rbc_targets
 time: quarterly
 expectations: rational
 
@@ -12,8 +12,8 @@ parameters:
   investment_share: {fixed: 0.2}      # of output, in the long run
 
 blocks:
-  long_run:
-    calibration: true
+  targets:
+    long_run: true
     outputs: [beta, delta, capital]
     steady_state:                       # where the search starts: rough values, taking r + delta to be about 0.03
       beta: "0.99"

@@ -688,3 +688,68 @@ with every target met habit only rescales long-run marginal utility, which Ah an
 compute but do not observe, the always-zero aggregate technology shock and the zero land input are left out; none affects the
 likelihood. Added for it: inside a template instance, the instance's own element in a replaced instance's ports (`inve[h]`) runs
 over the template's set even when the element belongs to other sets too (`h` is in both sets).
+
+**67. mutatis takes the general route. Reproducing a paper exactly may use code that is not general, and every such
+reproduction has a mutatis version beside it (agreed in discussion 2026-11-29).** In mutatis everything is estimation
+(sampling) with priors, restrictions and constraints, and data with error distributions. There are no separate calibration
+steps or special solves that can leave parameters inconsistent with the rest of the model: a constraint on the long run
+(decision 65) is solved again with every draw. For a few papers we reproduce the published numbers exactly, or as closely as we
+can, to show that we can. There we may follow what the authors did with code that is not general (their stored values, their
+solver's compromise, their estimation procedure); that code lives in the tests and demonstration folders, never in the package.
+Each such reproduction has a mutatis version: the same paper, as close as the general mechanisms get, with the difference
+reported, which is a result in itself. So far: the housing model's reproduction puts the authors' stored long-run values (a
+least-squares compromise computed once, with habit at 0.8) in place of its long-run blocks, inside its test only. Holding a
+parameter at a calibrated value inside a long-run block (decision 65) is such a device too: it belongs to a reproduction,
+not to a mutatis version. Where this is meant to go, later: error distributions on data, including long-run aggregates (sized,
+for example, by how much those aggregates get revised), and priors or ranges on some constants that are now fixed. Alternative:
+make the package reproduce each paper's own procedure (rejected: per-paper special cases in the framework).
+
+**68. The base model's long run is computed from the shares the paper says it matched, with the other-tradeables sector's
+labour and capital shares taken as 0.61 and 0.31, not the printed 0.6 and 0.32 (agreed in discussion 2026-11-29).** Rees,
+Smith and Hall print parameter values (their Table 1) and the long-run shares those values imply (Table 2); their text says
+public spending `g`, the foreign-asset level, the demand weights and the parameters governing exports were set to match data
+shares. Found in scratch computations on a transcription of their equations (to be checked by the base model's test): solved
+from Table 1 as printed, with the one level the paper does not report (the weight on hours in utility) set to hit mining's
+share, Table 2 is missed by up to 4.7 percentage points (public demand 27.1% of GDP against 22.5%), because `g` is an amount,
+not a share, and the share it gives depends on the size of the economy. Computing `g`, the demand weights (which sum to one) and
+the world resource price from the four shares the paper matches to its data (public demand 22.5% of GDP, non-tradeables 64.0%
+of value added, imports 20.6% of GDP, resource exports 40.1% of exports) leaves two numbers that no share can see (the hours
+weight and the level of foreign demand for other tradeables: changing them moves no share, to 1e-14), so they are fixed as
+units. With Table 1's other values, Table 2's other rows then miss by up to 0.65 points, all in investment by sector. A check
+that needs none of the computed parameters (each sector's investment follows from its share of value added and its production
+shares) passes for the non-traded and mining sectors and fails for other tradeables, whose capital use per unit of value added
+comes out 3% too high. With shares 0.61 and 0.31, seven of those eight rows are within 0.05 points, the table's rounding, and
+investment in the non-traded sector is 58.346% against 58.4 (0.054 off); no pair on a grid of 0.005 does better (the next best
+misses by 0.12), so no round pair reproduces Table 2 exactly, and something else small differs too. (In discussion this was
+first reported as every row within 0.05, from a value printed to two decimals; corrected the same day.) Whether Table 1 has a
+misprint or the authors' code differs in a way with the same effect cannot be told without their code, which is not public. Even so, no value of the unreported hours weight makes the printed `g`, demand weights,
+resource price and foreign demand reproduce Table 2 (the nearest values that do differ from them by 3 to 11 per cent),
+presumably because these are amounts whose size depends on settings the paper does not print. For this model the reproduction
+and the mutatis version (decision 67) share the long run, since the paper publishes nothing about it beyond Table 2.
+Alternative: Table 1 as printed, with the misses above.
+
+**69. Calibration blocks are renamed long-run blocks: `long_run: true` in place of `calibration: true` (agreed in discussion
+2026-11-29).** The name suggested a separate calibration step, computed once, which is what decision 67 rules out of mutatis
+versions. What the block is: equations that must hold in the long run (a long-run constraint, such as "public demand is 22.5% of
+GDP"), solved with the rest of the model every time it is solved, so the parameters it computes are always consistent with every
+other parameter of that draw. Renamed throughout: the field and YAML key, `mutatis.solve.long_run` (was `calibration`), `System.long_run`
+and `LongRun`, the messages, and the toy `tests/models/rbc_targets.yaml` (was `rbc_calibrated.yaml`). Decisions 65 and 66 keep
+the old name as written. Also, by decision 67, the housing model file is now its mutatis version: habit in its long run is the
+estimated one; holding it at the authors' 0.8 is done in the test only (the likelihood at the mode is unchanged either way, to
+1e-12; the housing-utility weight is 0.1079 instead of 0.1077). Alternative: keep the name and explain it.
+
+**70. The base model written by hand as blocks (`demos/rees_smith_hall2015/model.yaml`), from its paper.** Its blocks follow the
+housing model's (decision 66) block for block, with templates over `production` (n, m, z) and `priced` (n, m), so that the step
+to the housing model is a list of edits. The equations are Appendix A's, with its misprints corrected (the sign of the bond Euler
+equation, capital on the left of A16, capital in place at t in A4, next quarter's inflation in A9) and mining using land as the
+text says; the model's equations that Appendix A leaves out are filled in from the housing paper's code and marked (value added
+of the non-traded and other tradeable sectors, the export price and its Phillips curve, the investment shock process, the
+public-demand series, and indexation of prices with one parameter, which the text and Table 4 have). Priors are Tables 3 and 4's
+(the paper estimated the foreign block first, on its own: a procedure of the reproduction, not of this version). The long run
+is decision 68's. Not yet: the measurement errors (10% of each series' variance, so they need the data). Checked (slow tier,
+`tests/test_stage4_rees_smith_hall2015.py`): the model passes the checks and reads back as written; at the paper's posterior
+means it has one stable solution; Table 2 as in decision 68 (computed by mutatis's long-run solve, equal to the separate scratch
+transcription of the same steady state); and total hours and foreign demand only set units (changing them moves no share, to
+1e-12 points, and no coefficient of the solved model, to 1e-11). Found: from foreign demand of 1.0 instead of 2.5 the long-run
+search does not converge from the model's starting values, though from 2.0 to 2.6 it does: Newton's method is local
+(decision 65's known limit).

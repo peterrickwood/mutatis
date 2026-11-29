@@ -67,8 +67,8 @@ def regression_form(problem) -> RegressionForm:
     system, data = problem.system, problem.data
     if system.has_expectations:
         raise NotApplicable("a model with expectations of future values is not a set of regressions")
-    if system.calibration is not None:
-        raise NotApplicable("parameters computed by calibration blocks are not coefficients of a regression")
+    if system.long_run is not None:
+        raise NotApplicable("parameters computed by long-run blocks are not coefficients of a regression")
     states = data_states(system, data.observed, data.outside)
     if states is None:
         raise NotApplicable("every variable must be read from the data (observed exactly, or a lag of something observed)")

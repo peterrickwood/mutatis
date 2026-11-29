@@ -221,13 +221,17 @@ Accepted when: both published models are reproduced and the step from one to the
   Dynare's at the published posterior mode (decision 54).
 - Decided 2026-11-28: the base is RSH rebuilt in full from its paper, then the housing paper's revisions as edits, then the
   housing edits (decision 63); a replacement block keeps its outputs but may read different inputs (decision 64, built);
-  calibration targets go into the specification and are solved inside the model at each draw (decision 65, built: calibration
-  blocks); exact reproduction uses the authors' stored steady state, and the specification's own calibration solves for the
+  long-run targets go into the specification and are solved inside the model at each draw (decision 65, built: long-run
+  blocks, so named by decision 69); exact reproduction uses the authors' stored steady state, and the specification's own calibration solves for the
   housing-utility weight (option (a) of the discussion).
 - Done 2026-11-28: the housing model written by hand as blocks (decision 66); with the authors' stored steady state its
   log-likelihood and log prior density at the published mode equal Dynare's; with its own calibration it agrees with the imported
-  model at the same long-run values. Still to do: the three-sector model and RSH as edits from it (decision 63), priors on
-  behaviour, caching of compiled models, estimation at this size (parked item 3).
+  model at the same long-run values.
+- Done 2026-11-29: the base model (RSH) written by hand as blocks from its paper (decision 70), its long run computed from the
+  shares the paper says it matched (decision 68), checked against its Table 2. Decided: each reproduced paper also has a mutatis
+  version using only general mechanisms (decision 67); calibration blocks renamed long-run blocks (decision 69). Still to do: the
+  edits from RSH to the three-sector model and on to the housing model (decision 63), priors on behaviour, caching of compiled
+  models, the base model's data and estimation at this size (parked item 3).
 - Found while starting on the calibration (`docs/design/stage4-gate.md`, Section 6.3): the housing model's steady-state system
   has no exact solution. Its 38 equations have 37 effective unknowns, and the authors' stored values are their solver's
   least-squares compromise, which misses the housing sector's conditions by large relative amounts. Solving it exactly needs a

@@ -53,9 +53,9 @@ class Shock:
 class Block:
     """A part of the model with its own inputs, outputs, parameters, shocks and equations.
 
-    A calibration block (`calibration=True`, decision 65) holds in the long run only: its equations have no time shifts or
-    expectations, its outputs are parameters rather than variables, and its inputs are outputs of other calibration blocks.
-    All calibration blocks are solved together, for every set of parameter values, before the model itself; their `steady_state`
+    A long-run block (`long_run=True`, decisions 65 and 69) holds in the long run only: its equations have no time shifts or
+    expectations, its outputs are parameters rather than variables, and its inputs are outputs of other long-run blocks.
+    All long-run blocks are solved together, for every set of parameter values, before the model itself; their `steady_state`
     values are where that search starts. Any block may then use their outputs by name, like model-level parameters. Typically
     such a block sets parameters so that the model's resting point meets targets (investment is 22% of output), the targets
     being ordinary parameters, fixed or with a prior."""
@@ -71,7 +71,7 @@ class Block:
     code: str | None = None
     over: tuple[str, str] | None = None    # a template: (index name, set name), one instance per element of the set
     overrides: dict[str, "Block"] = field(default_factory=dict)  # template instances replaced by a block of their own
-    calibration: bool = False              # holds in the long run; its outputs are parameters (see above)
+    long_run: bool = False                 # a long-run block: holds in the long run; its outputs are parameters (see above)
 
     def __post_init__(self):
         for name in ("inputs", "outputs", "equations"):
@@ -80,8 +80,8 @@ class Block:
             object.__setattr__(self, "over", tuple(self.over))
         if self.code is not None and self.equations:
             raise ValueError("a block has either equations or code, not both")
-        if self.calibration and (self.shocks or self.initial or self.code is not None):
-            raise ValueError("a calibration block holds in the long run: it has no shocks, starting values or code")
+        if self.long_run and (self.shocks or self.initial or self.code is not None):
+            raise ValueError("a long-run block has no shocks, initial values or code")
 
 
 @dataclass(frozen=True)

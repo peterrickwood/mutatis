@@ -1,0 +1,504 @@
+# The model of Rees, Smith and Hall (2015), "A Multi-sector Model of the Australian Economy", RBA Research Discussion Paper
+# 2015-07, written by hand as blocks from the paper (its code is not public): Appendix A's log-linear equations (A1 to A61), the
+# model's text (Section 2) and its parameter tables (Tables 1, 3 and 4). It is the base of the housing model
+# (demos/gibbs_hambur_nodari2018, decision 63), and its blocks follow that model's, so that the step from one to the other is
+# a list of edits.
+#
+# Where this departs from Appendix A as printed (docs/design/stage4-gate.md, Section 2, compares every equation):
+#   - misprints corrected: the sign of the bond Euler equation (A7); capital, not its return, on the left of A16; capital in
+#     place at t is k(-1) - mu in production (A4), as in A11, A12 and A16; E(infl(+1)), not infl, in the Phillips curves (A9);
+#   - mining uses land in fixed supply, as the text says (equation 18), not resources as A4 prints;
+#   - not in Appendix A, though the model has them, filled in from the housing paper's code and marked "not in Appendix A":
+#     value added of the non-traded and other tradeable sectors; the export-price Phillips curve and the export price; the
+#     investment shock process; the public-demand series; indexation of prices to last quarter's inflation (one parameter chi,
+#     in the text's equations 9, 15 and 22 and in Table 4), in the housing code's form.
+# The long run (decision 68): public spending g, the demand weights and the world resource price are computed so that public
+# demand is 22.5% of GDP, non-tradeables 64.0% of value added, imports 20.6% of GDP and resource exports 40.1% of exports, as
+# the paper says it matched them. The other-tradeables sector's labour and capital shares are 0.61 and 0.31 (Table 1 prints
+# 0.6 and 0.32), the pair that comes closest to Table 2. Two values only set units (they move no share): foreign demand for
+# other tradeables (Table 1's 2.5) and total hours, here one third (the paper sets the hours weight to match average hours but
+# does not give them); foreign inflation in the long run is taken equal to domestic inflation (not given).
+# Not yet: the measurement errors (the paper sets each one's variance to 10% of its series' variance, except the two interest
+# rates), which need the data.
+#
+# Names follow the housing model's: sectors n (non-traded), m (other tradeables), z (resources); f is imports. Shocks enter
+# divided by 100, with standard deviations in per cent, as in the paper's tables. Steady-state values end in _ss.
+model: rees_smith_hall2015
+time: quarterly
+expectations: rational
+
+sets:
+  production: [n, m, z]        # non-traded, other tradeables, resources
+  priced: [n, m]               # sectors that set prices with some stickiness; with imports (f), the goods people buy
+
+parameters:
+  # Preferences and the long run (Table 1)
+  b:         {prior: "beta(mean=0.5, sd=0.15)"}      # habit (the paper's h)
+  beta:      {fixed: 0.9996}
+  eta:       {fixed: 1.0}
+  sigma:     {fixed: 1.0}
+  zeta:      {fixed: 0.8}
+  zetastar:  {fixed: 0.8}
+  mubar:     {fixed: 1.008}
+  pibar:     {fixed: 1.0062}
+  pibar_star: {fixed: 1.0062}                        # not given: taken equal to domestic inflation
+  # Sectors' technology, by production sector (n, m, z); mining's remaining share, 0.55, is land
+  alpha_h:   {fixed: [0.7, 0.61, 0.2], shape: [production]}        # Table 1 prints 0.6 for m (decision 68)
+  alpha_k:   {fixed: [0.24, 0.31, 0.25], shape: [production]}      # Table 1 prints 0.32 for m (decision 68)
+  alpha_z:   {fixed: [0.06, 0.08, 0.0], shape: [production]}       # resources used as an input
+  delta:     {fixed: [0.0175, 0.0175, 0.0175], shape: [production]}
+  rho_a:     {prior: "beta(mean=0.5, sd=0.15)", shape: [production]}
+  sd_a:      {prior: "gamma(mean=0.5, sd=0.4)", shape: [production]}
+  # Prices (Table 4: the slopes kappa, by sector, and one indexation parameter)
+  chi:       {prior: "beta(mean=0.3, sd=0.15)"}
+  sd_e:      {prior: "gamma(mean=0.5, sd=0.4)", shape: [priced]}
+  # Economy-wide shocks
+  rho_g:       {prior: "beta(mean=0.5, sd=0.15)"}
+  sd_g:        {prior: "gamma(mean=0.5, sd=0.4)"}
+  rho_xi_c:    {prior: "beta(mean=0.5, sd=0.15)"}
+  sd_xi_c:     {prior: "gamma(mean=0.5, sd=0.4)"}
+  rho_upsilon: {prior: "beta(mean=0.5, sd=0.15)"}
+  sd_upsilon:  {prior: "gamma(mean=0.5, sd=0.4)"}
+  sd_mu:       {prior: "gamma(mean=0.5, sd=0.4)"}
+  rho_psi:     {prior: "beta(mean=0.5, sd=0.15)"}
+  sd_psi:      {prior: "gamma(mean=0.5, sd=0.4)"}
+  # Imports and exports
+  slope_pi_f:  {prior: "gamma(mean=50.0, sd=40.0)"}
+  sd_e_f:      {prior: "gamma(mean=0.5, sd=0.4)"}
+  slope_pi_m_star: {prior: "gamma(mean=50.0, sd=40.0)"}
+  sd_e_m_star: {prior: "gamma(mean=0.5, sd=0.4)"}
+  # External sector
+  chi_b:       {fixed: 0.001}        # the paper's chi: how the risk premium responds to foreign assets
+  # Policy
+  rho_r:       {prior: "beta(mean=0.75, sd=0.1)"}
+  rho_pi:      {prior: "normal(1.5, 0.2)"}
+  rho_y:       {prior: "normal(0.125, 0.05)"}
+  rho_deltay:  {prior: "normal(0.0, 0.025)"}
+  rho_q:       {prior: "normal(0.0, 0.05)"}
+  sd_r:        {prior: "gamma(mean=0.5, sd=0.4)"}
+  # The foreign economy (Table 3; the paper estimated it first, on its own)
+  kappa_star:  {prior: "gamma(mean=1.0, sd=0.8)"}
+  rho_xi_star: {prior: "beta(mean=0.5, sd=0.15)"}
+  rho_e_star:  {prior: "beta(mean=0.5, sd=0.15)"}
+  rho_r_star:  {prior: "beta(mean=0.75, sd=0.1)"}
+  rho_pi_star: {prior: "normal(1.5, 0.1)"}
+  rho_y_star:  {prior: "normal(0.125, 0.05)"}
+  rho_deltay_star: {prior: "normal(0.125, 0.05)"}
+  rho_p_star_z: {prior: "beta(mean=0.5, sd=0.15)"}
+  rho_z_y:     {prior: "normal(0.0, 0.2)"}
+  sd_y_star:   {prior: "gamma(mean=0.5, sd=0.4)"}
+  sd_r_star:   {prior: "gamma(mean=0.5, sd=0.4)"}
+  sd_infl_star: {prior: "gamma(mean=0.5, sd=0.4)"}
+  sd_p_star_z: {prior: "gamma(mean=0.5, sd=0.4)"}
+
+  # Long-run targets (the shares the paper matches to its data, Table 2) and fixed long-run values (Table 1)
+  public_demand_share:   {fixed: 0.225}     # of GDP
+  non_traded_share:      {fixed: 0.64}      # of value added
+  import_share:          {fixed: 0.206}     # of GDP
+  resource_export_share: {fixed: 0.401}     # of exports
+  hours_worked:          {fixed: 0.3333333333333333}   # sets units only
+  omega_m_star:          {fixed: 2.5}       # foreign demand for other tradeables: sets units only
+  b_star_bar:            {fixed: 25.0}      # foreign assets: sets the trade deficit
+  abar:                  {fixed: [1.0, 1.0, 1.0], shape: [production]}
+  theta:                 {fixed: [6.0, 6.0], shape: [priced]}
+
+  # Where the search for the long run starts (rough values, to three significant figures)
+  start_rk_ss: {fixed: [0.0259, 0.0259, 0.0259], shape: [production]}
+  start_h_ss: {fixed: [0.183, 0.104, 0.0468], shape: [production]}
+  start_w_ss: {fixed: [5.34, 3.02, 1.37], shape: [production]}
+  start_k_ss: {fixed: [13.0, 6.19, 3.12], shape: [production]}
+  start_z_ss: {fixed: [0.188, 0.0921, 0.0], shape: [production]}
+  start_p_ss: {fixed: [3.29, 1.69, 0.446], shape: [production]}
+  start_y_ss: {fixed: [0.509, 0.364, 0.719], shape: [production]}
+  start_y_va_ss: {fixed: [0.484, 0.339, 0.719], shape: [production]}
+  start_inve_ss: {fixed: [0.33, 0.157, 0.0788], shape: [production]}
+  start_omega: {fixed: [0.526, 0.116], shape: [priced]}
+
+blocks:
+  # --- The long run: long-run blocks (decisions 65, 68, 69) ----------------------------------------------------------------
+  "rental_rate_ss[j in production]":
+    long_run: true
+    outputs: ["rk_ss[j]"]
+    steady_state: {rk_ss: "start_rk_ss[j]"}
+    equations:
+      - "rk_ss[j] = mubar / beta - (1 - delta[j])"
+
+  "labour_supply_ss[j in production]":
+    long_run: true
+    inputs: ["w_ss[j]", lambda_ss, labour_ss, Al]
+    outputs: ["h_ss[j]"]
+    steady_state: {h_ss: "start_h_ss[j]"}
+    equations:
+      - "w_ss[j] * lambda_ss = Al * labour_ss^(eta - sigma) * h_ss[j]^sigma"
+
+  labour_bundle_ss:   # the weight on hours in utility, Al, is set so that people work a given share of their time
+    long_run: true
+    inputs: ["h_ss[production]"]
+    outputs: [labour_ss, Al]
+    steady_state: {labour_ss: "0.215", Al: "21.1"}
+    equations:
+      - "labour_ss^(1 + sigma) = sum(j in production: h_ss[j]^(1 + sigma))"
+      - "sum(j in production: h_ss[j]) = hours_worked"
+
+  "wage_ss[j in production]":
+    long_run: true
+    inputs: ["h_ss[j]", "k_ss[j]", "rk_ss[j]"]
+    outputs: ["w_ss[j]"]
+    steady_state: {w_ss: "start_w_ss[j]"}
+    equations:
+      - "h_ss[j] / k_ss[j] = alpha_h[j] * rk_ss[j] / (alpha_k[j] * w_ss[j] * mubar)"
+    overrides:
+      z:
+        long_run: true
+        inputs: ["h_ss[z]", q_ss, "y_ss[z]"]
+        outputs: ["w_ss[z]"]
+        steady_state: {w_ss: "start_w_ss[j]"}
+        equations:
+          - "h_ss[z] = alpha_h[z] * q_ss * p_star_z_ss * y_ss[z] / w_ss[z]"
+
+  "production_ss[j in production]":
+    long_run: true
+    inputs: ["y_ss[j]", "h_ss[j]", "z_ss[j]"]
+    outputs: ["k_ss[j]"]
+    steady_state: {k_ss: "start_k_ss[j]"}
+    equations:
+      - "y_ss[j] = abar[j] * h_ss[j]^alpha_h[j] * (k_ss[j] / mubar)^alpha_k[j] * z_ss[j]^alpha_z[j]"
+    overrides:
+      z:   # mining uses land, one unit of it, instead of resources (the paper's equation 18)
+        long_run: true
+        inputs: ["y_ss[z]", "h_ss[z]"]
+        outputs: ["k_ss[z]"]
+        steady_state: {k_ss: "start_k_ss[j]"}
+        equations:
+          - "y_ss[z] = abar[z] * h_ss[z]^alpha_h[z] * (k_ss[z] / mubar)^alpha_k[z]"
+
+  "materials_ss[j in production]":
+    long_run: true
+    inputs: ["k_ss[j]", "rk_ss[j]", q_ss]
+    outputs: ["z_ss[j]"]
+    steady_state: {z_ss: "start_z_ss[j]"}
+    equations:
+      - "z_ss[j] / k_ss[j] = alpha_z[j] * rk_ss[j] / (alpha_k[j] * p_star_z_ss * q_ss * mubar)"
+    overrides:
+      z:
+        long_run: true
+        inputs: ["y_ss[z]"]
+        outputs: ["z_ss[z]"]
+        steady_state: {z_ss: "start_z_ss[j]"}
+        equations:
+          - "z_ss[z] = alpha_z[z] * y_ss[z]"
+
+  "price_ss[j in production]":   # price is a markup on marginal cost
+    long_run: true
+    inputs: ["w_ss[j]", "rk_ss[j]", q_ss]
+    outputs: ["p_ss[j]"]
+    steady_state: {p_ss: "start_p_ss[j]"}
+    equations:
+      - "(theta[j] - 1) / theta[j] = 1 / (p_ss[j] * abar[j]) * (w_ss[j] / alpha_h[j])^alpha_h[j] * (rk_ss[j] / alpha_k[j])^alpha_k[j] * (q_ss * p_star_z_ss / alpha_z[j])^alpha_z[j]"
+    overrides:
+      z:
+        long_run: true
+        inputs: [q_ss]
+        outputs: ["p_ss[z]"]
+        steady_state: {p_ss: "start_p_ss[j]"}
+        equations:
+          - "p_ss[z] = q_ss * p_star_z_ss"
+
+  "output_ss[j in production]":   # what is produced is bought
+    long_run: true
+    inputs: ["omega[priced]", "p_ss[j]", dfd_ss]
+    outputs: ["y_ss[j]"]
+    steady_state: {y_ss: "start_y_ss[j]"}
+    equations:
+      - "y_ss[j] = omega[j] * p_ss[j]^(-zeta) * dfd_ss"
+    overrides:
+      m:
+        long_run: true
+        inputs: [y_d_m_ss, y_x_m_ss]
+        outputs: ["y_ss[m]"]
+        steady_state: {y_ss: "start_y_ss[j]"}
+        equations:
+          - "y_ss[m] = y_d_m_ss + y_x_m_ss"
+      z:
+        long_run: true
+        inputs: ["k_ss[z]", q_ss, "rk_ss[z]"]
+        outputs: ["y_ss[z]"]
+        steady_state: {y_ss: "start_y_ss[j]"}
+        equations:
+          - "k_ss[z] / mubar = alpha_k[z] * q_ss * p_star_z_ss * y_ss[z] / rk_ss[z]"
+
+  "value_added_ss[j in production]":
+    long_run: true
+    inputs: ["y_ss[j]", p_z_ss, "z_ss[j]", "p_ss[j]"]
+    outputs: ["y_va_ss[j]", "inve_ss[j]"]
+    steady_state: {y_va_ss: "start_y_va_ss[j]", inve_ss: "start_inve_ss[j]"}
+    equations:
+      - "y_va_ss[j] = y_ss[j] - p_z_ss * z_ss[j] / p_ss[j]"
+      - "inve_ss[j] = k_ss[j] * (mubar - 1 + delta[j]) / mubar"
+
+  demand_share_ss:   # weights in what people buy: non-tradeables get their share of value added, and the weights sum to one
+    long_run: true
+    inputs: [q_ss, "z_ss[production]", y_nva_ss, "p_ss[production]", dfd_ss, omega_f]
+    outputs: ["omega[priced]"]
+    steady_state: {omega: "start_omega"}
+    equations:
+      - "omega[n] = (non_traded_share + q_ss * p_star_z_ss * z_ss[n] / y_nva_ss) * p_ss[n]^zeta / (dfd_ss * p_ss[n] / y_nva_ss)"
+      - "omega[m] = 1 - omega[n] - omega_f"
+
+  aggregates_ss:
+    long_run: true
+    inputs: ["omega[priced]", "p_ss[production]", "y_ss[production]", "z_ss[production]", "y_va_ss[production]", "inve_ss[production]",
+             "k_ss[production]"]
+    outputs: [q_ss, omega_f, p_f_ss, z_x_ss, c_ss, investment_ss, lambda_ss, y_nva_ss, gdp_ss, g_ss, dfd_ss, y_d_m_ss, y_x_m_ss, y_f_ss,
+              p_z_ss, p_star_z_ss]
+    steady_state: {q_ss: "0.0599", omega_f: "0.358", p_f_ss: "0.0599", z_x_ss: "0.439", c_ss: "1.39", investment_ss: "0.565", lambda_ss: "0.722",
+                   y_nva_ss: "2.49", gdp_ss: "2.49", g_ss: "0.559", dfd_ss: "2.51", y_d_m_ss: "0.191", y_x_m_ss: "0.173", y_f_ss: "8.55",
+                   p_z_ss: "0.446", p_star_z_ss: "7.44"}
+    equations:
+      - "1 = sum(j in priced: omega[j] * p_ss[j]^(1 - zeta)) + omega_f * q_ss^(1 - zeta)"
+      - "q_ss * y_f_ss / y_nva_ss = import_share"
+      - "p_f_ss = q_ss"
+      - "y_ss[z] * (1 - alpha_z[z]) = z_x_ss + sum(j in priced: z_ss[j])"
+      - "c_ss * lambda_ss = mubar / (mubar - b) - beta * b / (mubar - b)"
+      - "investment_ss = sum(j in production: inve_ss[j])"
+      - "dfd_ss = c_ss + investment_ss + g_ss"
+      - "y_nva_ss = sum(j in production: p_ss[j] * y_va_ss[j])"
+      - "gdp_ss = y_nva_ss"
+      - "b_star_bar * beta / (mubar * pibar_star) - b_star_bar / (pibar_star * mubar) - q_ss * p_star_z_ss * z_x_ss / y_nva_ss - p_ss[m] * y_x_m_ss / y_nva_ss + q_ss * y_f_ss / y_nva_ss = 0"
+      - "g_ss = public_demand_share * y_nva_ss"
+      - "p_z_ss * z_x_ss / (p_z_ss * z_x_ss + p_ss[m] * y_x_m_ss) = resource_export_share"
+      - "y_d_m_ss = omega[m] * p_ss[m]^(-zeta) * dfd_ss"
+      - "y_x_m_ss = omega_m_star * (p_ss[m] / q_ss)^(-zetastar)"
+      - "y_f_ss = omega_f * q_ss^(-zeta) * dfd_ss"
+      - "p_z_ss = q_ss * p_star_z_ss"
+
+  # --- Households: marginal utility, saving, labour supply and the labour bundle (A1, A7, A2, A8) -------------------------
+  households:
+    inputs: [xi_c, mu, r, infl]
+    outputs: [lambda, c]
+    equations:
+      - "(mubar - b) * (mubar - beta * b) * lambda = (mubar - b) * (mubar * xi_c - b * beta * E(xi_c(+1))) - (mubar^2 + beta * b^2) * c + mubar * b * (c(-1) + beta * E(c(+1)) - mu + beta * E(mu(+1)))"
+      - "-r = E(lambda(+1)) - E(infl(+1)) - lambda - E(mu(+1))"   # A7, sign corrected; E(mu(+1)) is zero here (mu is white noise)
+
+  hours:
+    inputs: ["h[production]"]
+    outputs: [labour]
+    equations:
+      - "labour_ss^(1 + sigma) * labour = sum(j in production: h_ss[j]^(1 + sigma) * h[j])"
+
+  # --- Each production sector ----------------------------------------------------------------------------------------------
+  "wages[j in production]":   # flexible wages: labour supply (A2)
+    inputs: [lambda, labour, "h[j]"]
+    outputs: ["w[j]"]
+    equations:
+      - "w[j] = (eta - sigma) * labour + sigma * h[j] - lambda"
+
+  "technology[j in production]":
+    outputs: ["tfp[j]"]
+    shocks:
+      "eps_a[production]": "normal(0, sd_a)"
+    equations:
+      - "tfp[j] = rho_a[j] * tfp[j](-1) + eps_a[j] / 100"
+
+  "output[j in production]":   # production (A4) and value added (not in Appendix A)
+    inputs: ["tfp[j]", "h[j]", "k[j]", "z[j]", mu]
+    outputs: ["y[j]", "y_va[j]"]
+    equations:
+      - "y[j] = tfp[j] + alpha_h[j] * h[j] + alpha_k[j] * (k[j](-1) - mu) + alpha_z[j] * z[j]"
+      - "y_va_ss[j] * y_va[j] = y_ss[j] * y[j] - p_z_ss * z_ss[j] / p_ss[j] * z[j]"
+
+  "investment_supply[j in production]":   # A3
+    inputs: ["inve[j]", mu, lambda, upsilon]
+    outputs: ["lambda_k[j]"]
+    parameters:
+      phik: {prior: "gamma(mean=4.0, sd=1.0)"}
+    equations:
+      - "lambda_k[j] = phik * mubar^2 * ((1 + beta) * inve[j] - inve[j](-1) - beta * E(inve[j](+1)) - beta * E(mu(+1)) + mu) + lambda - upsilon"
+
+  "investment_demand[j in production]":   # A5
+    inputs: ["lambda_k[j]", lambda, "rk[j]", mu]
+    outputs: ["inve[j]"]
+    equations:
+      - "lambda_k[j] = (mubar - beta * (1 - delta[j])) / mubar * E(lambda(+1) + rk[j](+1)) + beta * (1 - delta[j]) / mubar * E(lambda_k[j](+1)) - E(mu(+1))"
+
+  "capital[j in production]":   # A6
+    inputs: ["inve[j]", mu, upsilon]
+    outputs: ["k[j]"]
+    equations:
+      - "k[j] = (1 - delta[j]) / mubar * (k[j](-1) - mu) + (mubar - 1 + delta[j]) / mubar * (inve[j] + upsilon)"
+
+  # --- Factor demand, the return on capital and relative prices: mining takes its price from the world -------------------
+  "factor_demand[j in production]":   # A11, A12
+    inputs: ["k[j]", "rk[j]", "w[j]", "p[production]", mu]
+    outputs: ["h[j]", "z[j]"]
+    equations:
+      - "h[j] - k[j](-1) = rk[j] - w[j] - mu"
+      - "z[j] - k[j](-1) = rk[j] - p[z] - mu"
+    overrides:
+      z:   # A15; mining uses no resources, so z[z] has no weight anywhere (alpha_z[z] = 0)
+        inputs: ["p[z]", "y[z]", "w[z]"]
+        outputs: ["h[z]", "z[z]"]
+        equations:
+          - "h[z] = p[z] + y[z] - w[z]"
+          - "z[z] = y[z]"
+
+  "capital_return[j in production]":   # set by what people buy of the sector's goods (A19)
+    inputs: ["p[j]", dfd, "y[j]"]
+    outputs: ["rk[j]"]
+    equations:
+      - "y[j] = -zeta * p[j] + dfd"
+    overrides:
+      m:   # other tradeables are also exported (A20)
+        inputs: [y_d_m, y_x_m, "y[m]"]
+        outputs: ["rk[m]"]
+        equations:
+          - "y_ss[m] * y[m] = y_d_m_ss * y_d_m + y_x_m_ss * y_x_m"
+      z:   # A16, corrected
+        inputs: ["p[z]", "y[z]", "k[z]", mu]
+        outputs: ["rk[z]"]
+        equations:
+          - "k[z](-1) - mu = p[z] + y[z] - rk[z]"
+
+  "relative_price[j in production]":   # A31
+    inputs: ["infl_p[j]", infl]
+    outputs: ["p[j]"]
+    equations:
+      - "p[j] = p[j](-1) + infl_p[j] - infl"
+    overrides:
+      z:   # A17
+        inputs: [q, p_star_z]
+        outputs: ["p[z]"]
+        equations:
+          - "p[z] = 1/2 * (q + p_star_z) + 1/2 * p[z](-1)"
+
+  # --- Sectors that set prices (A9, A10; indexation not in Appendix A) -------------------------------------------------------
+  "pricing[j in priced]":
+    inputs: ["w[j]", "rk[j]", "p[production]", "tfp[j]"]
+    outputs: ["infl_p[j]", "mc[j]"]
+    parameters:
+      slope_pi: {prior: "gamma(mean=50.0, sd=40.0)", separate: {m: {prior: "gamma(mean=50.0, sd=40.0)"}}}
+    shocks:
+      "eps_e[priced]": "normal(0, sd_e)"
+    equations:
+      - "infl_p[j] = slope_pi / 100 * mc[j] + beta * E(infl_p[j](+1)) / (1 + chi * beta) + chi / (1 + chi * beta) * infl_p[j](-1) + eps_e[j] / 100"
+      - "mc[j] = alpha_h[j] * w[j] + alpha_k[j] * rk[j] + alpha_z[j] * p[z] - p[j] - tfp[j]"
+
+  commodity_market:   # A21
+    inputs: ["y[production]", "z[production]"]
+    outputs: [z_x]
+    equations:
+      - "y_ss[z] * y[z] = z_x_ss * z_x + sum(j in production: z_ss[j] * z[j])"
+
+  # --- Imports and exports (A13, A14, A18, A19; the export price is not in Appendix A) ----------------------------------------
+  imports:
+    inputs: [q, infl, dfd]
+    outputs: [infl_f, mc_f, p_f, y_f]
+    shocks:
+      eps_e_f: "normal(0, sd_e_f)"
+    equations:
+      - "infl_f = slope_pi_f / 100 * mc_f + beta * E(infl_f(+1)) / (1 + chi * beta) + chi / (1 + chi * beta) * infl_f(-1) + eps_e_f / 100"
+      - "mc_f = q - p_f"
+      - "p_f = p_f(-1) + infl_f - infl"
+      - "y_f = -zeta * p_f + dfd"
+
+  exports:
+    inputs: ["mc[priced]", "p[production]", S_on_S_lag, infl, q, y_star, dfd]
+    outputs: [infl_m_star, p_m_star, y_d_m, y_x_m]
+    shocks:
+      eps_e_m_star: "normal(0, sd_e_m_star)"
+    equations:
+      - "infl_m_star = beta * E(infl_m_star(+1)) / (1 + chi * beta) + chi / (1 + chi * beta) * infl_m_star(-1) + slope_pi_m_star / 100 * (mc[m] + p[m] - p_m_star) + eps_e_m_star / 100"
+      - "p_m_star = p_m_star(-1) + infl_m_star + S_on_S_lag - infl"
+      - "y_d_m = -zeta * p[m] + dfd"
+      - "y_x_m = -zetastar * (p_m_star - q) + y_star"
+
+  # --- Prices and national accounts (A30, A22 to A25) -------------------------------------------------------------------------
+  consumer_prices:   # the price index of what is bought is the unit of account
+    inputs: ["p[production]", p_f]
+    outputs: [infl]
+    equations:
+      - "0 = sum(j in priced: omega[j] * p_ss[j]^(1 - zeta) * (1 - zeta) * p[j]) + omega_f * p_f_ss^(1 - zeta) * (1 - zeta) * p_f"
+
+  national_accounts:
+    inputs: ["inve[production]", c, g, "p[production]", "y_va[production]"]
+    outputs: [investment, dfd, y_nva, gdp]
+    equations:
+      - "investment_ss * investment = sum(j in production: inve_ss[j] * inve[j])"
+      - "dfd_ss * dfd = c_ss * c + g_ss * g + investment_ss * investment"
+      - "y_nva_ss * y_nva = sum(j in production: p_ss[j] * y_va_ss[j] * (p[j] + y_va[j]))"
+      - "gdp_ss * gdp = sum(j in production: p_ss[j] * y_va_ss[j] * y_va[j])"
+
+  # --- The external sector (A26 to A29) ----------------------------------------------------------------------------------------
+  external:
+    inputs: ["p[production]", z_x, y_nva, p_m_star, y_x_m, q, y_f, r, r_star, psi_tilde, infl, infl_star]
+    outputs: [b_star, psi, S_on_S_lag, q]
+    equations:
+      - "b_star / (mubar * pibar_star / beta) = b_star(-1) / (pibar_star * mubar) + p_z_ss * z_x_ss / y_nva_ss * (p[z] + z_x - y_nva) + p_ss[m] * y_x_m_ss / y_nva_ss * (p_m_star + y_x_m - y_nva) - q_ss * y_f_ss / y_nva_ss * (q + y_f - y_nva)"
+      - "r - r_star - psi = E(S_on_S_lag(+1))"
+      - "psi = -chi_b * b_star - psi_tilde"
+      - "q - q(-1) + infl - infl_star = S_on_S_lag"
+
+  # --- Policy (A32, A41) ---------------------------------------------------------------------------------------------------
+  monetary_policy:
+    inputs: [infl, gdp, q]
+    outputs: [r]
+    shocks:
+      eps_r: "normal(0, sd_r)"
+    equations:
+      - "r = rho_r * r(-1) + (1 - rho_r) * (rho_pi * infl + rho_y * gdp) + rho_deltay * (gdp - gdp(-1)) + rho_q * (q - q(-1)) + eps_r / 100"
+
+  fiscal_policy:
+    outputs: [g]
+    shocks:
+      eps_g: "normal(0, sd_g)"
+    equations:
+      - "g = rho_g * g(-1) + eps_g / 100"
+
+  # --- Economy-wide shocks (A36, A40, A42; the investment shock is not in Appendix A) -------------------------------------
+  shocks:
+    outputs: [mu, upsilon, psi_tilde, xi_c]
+    shocks:
+      eps_mu: "normal(0, sd_mu)"
+      eps_upsilon: "normal(0, sd_upsilon)"
+      eps_psi: "normal(0, sd_psi)"
+      eps_xi_c: "normal(0, sd_xi_c)"
+    equations:
+      - "mu = eps_mu / 100"
+      - "upsilon = rho_upsilon * upsilon(-1) + eps_upsilon / 100"
+      - "psi_tilde = rho_psi * psi_tilde(-1) + eps_psi / 100"
+      - "xi_c = rho_xi_c * xi_c(-1) + eps_xi_c / 100"
+
+  # --- The rest of the world (A33 to A35, A43 to A45) ------------------------------------------------------------------------
+  world:
+    outputs: [xi_y_star, r_star, infl_star, e_infl_star, y_star, p_star_z]
+    shocks:
+      eps_y_star: "normal(0, sd_y_star)"
+      eps_infl_star: "normal(0, sd_infl_star)"
+      eps_r_star: "normal(0, sd_r_star)"
+      eps_p_star_z: "normal(0, sd_p_star_z)"
+    equations:
+      - "y_star = E(y_star(+1)) - (r_star - E(infl_star(+1))) + xi_y_star - E(xi_y_star(+1))"
+      - "xi_y_star = rho_xi_star * xi_y_star(-1) + eps_y_star / 100"
+      - "infl_star = beta * E(infl_star(+1)) + kappa_star / 100 * y_star + e_infl_star"
+      - "e_infl_star = rho_e_star * e_infl_star(-1) + eps_infl_star / 100"
+      - "r_star = rho_r_star * r_star(-1) + (1 - rho_r_star) * (rho_pi_star * infl_star + rho_y_star * y_star) + rho_deltay_star * (y_star - y_star(-1)) + eps_r_star / 100"
+      - "p_star_z = rho_p_star_z * p_star_z(-1) + rho_z_y * eps_y_star / 100 + eps_p_star_z / 100"
+
+data:   # A46 to A61, and public demand (in Appendix B's list of series, not in Appendix A)
+  gdp_growth:      {observes: "100 * (gdp - gdp(-1) + mu)"}
+  c_growth:        {observes: "100 * (c - c(-1) + mu)"}
+  inve_growth:     {observes: "100 * (investment - investment(-1) + mu)"}
+  g_growth:        {observes: "100 * (g - g(-1) + mu)"}
+  y_va_n_growth:   {observes: "100 * (y_va[n] - y_va[n](-1) + mu)"}
+  y_va_m_growth:   {observes: "100 * (y_va[m] - y_va[m](-1) + mu)"}
+  y_va_z_growth:   {observes: "100 * (y_va[z] - y_va[z](-1) + mu)"}
+  y_m_x_growth:    {observes: "100 * (y_x_m - y_x_m(-1) + mu)"}
+  z_x_growth:      {observes: "100 * (z_x - z_x(-1) + mu)"}
+  infl_obs:        {observes: "100 * infl"}
+  infl_n_obs:      {observes: "100 * infl_p[n]"}
+  r_obs:           {observes: "400 * r"}
+  s_growth:        {observes: "100 * S_on_S_lag"}
+  p_star_z_growth: {observes: "100 * (p_star_z - p_star_z(-1))"}
+  y_star_growth:   {observes: "100 * (y_star - y_star(-1) + mu)"}
+  infl_star_obs:   {observes: "100 * infl_star"}
+  r_star_obs:      {observes: "400 * r_star"}

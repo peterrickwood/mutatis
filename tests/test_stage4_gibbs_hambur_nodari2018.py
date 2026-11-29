@@ -6,11 +6,12 @@ Run: .venv/bin/python -m pytest -m slow -s tests/test_stage4_gibbs_hambur_nodari
 
 - Every fixed parameter value worked out from the file equals the one the authors' run stored.
 - At the authors' stored posterior mode, the log-likelihood and the log prior density equal Dynare's (reference/likelihood.csv).
-- The same model written by hand as blocks (demos/gibbs_hambur_nodari2018/model.yaml), with its calibration blocks replaced by the
-  authors' stored steady-state values, gives the same log-likelihood and log prior density at the mode.
-- With its own calibration (an exact solution, the housing-utility weight solved for), the hand-written model's log-likelihood at
-  the mode equals the imported model's with the same steady-state values put in its place: two independent transcriptions of the
-  dynamics agree away from the authors' numbers too.
+- The reproduction (decision 67): the same model written by hand as blocks (demos/gibbs_hambur_nodari2018/model.yaml), with its
+  long-run blocks replaced by the authors' stored steady-state values, gives the same log-likelihood and log prior density at the
+  mode.
+- The mutatis version (the model file as it stands: its long run solved at every draw, exactly, with the housing-utility weight
+  solved for): its log-likelihood at the mode equals the imported model's with the same steady-state values put in its place, so
+  two independent transcriptions of the dynamics agree away from the authors' numbers too.
 """
 
 import csv
@@ -25,7 +26,7 @@ import pytest
 import yaml
 
 from mutatis.measure.manifest import fetch, load_manifest
-from mutatis.solve.calibration import complete_parameters
+from mutatis.solve.long_run import complete_parameters
 from mutatis.spec import edits as e
 from mutatis.spec.model import Parameter
 from mutatis.spec.yaml_io import load_model
@@ -123,8 +124,8 @@ def _mode_in_our_names(mode_file) -> dict:
 
 
 def _with_steady_state(model, values: dict):
-    """The model with its calibration blocks replaced by fixed long-run values (given in the hand-written model's names)."""
-    edits = [e.RemoveBlock(name) for name, block in model.blocks.items() if block.calibration]
+    """The model with its long-run blocks replaced by fixed long-run values (given in the hand-written model's names)."""
+    edits = [e.RemoveBlock(name) for name, block in model.blocks.items() if block.long_run]
     edits += [e.AddParameter(name, Parameter(fixed=np.asarray(values[name]).tolist(), shape=("production",) if STEADY_VECTORS.get(name, ("", ""))[1] == PRODUCTION
                                              else ("priced",) if name in STEADY_VECTORS else ())) for name in (*STEADY_VECTORS, *STEADY_SCALARS)]
     return e.apply_edits(model, edits)
@@ -157,34 +158,34 @@ def test_hand_written_model_with_the_authors_steady_state_equals_dynare(hand_wri
     np.testing.assert_allclose(prior, reference["log_prior_density"], rtol=1e-12)
 
 
-def test_with_its_own_calibration_the_hand_written_model_agrees_with_the_imported_one(imported, hand_written):
-    from mutatis.io.dynare import import_dynare_source
-
+def test_the_mutatis_version_agrees_with_the_imported_model_given_the_same_long_run(imported, hand_written):
+    """The model file is the mutatis version (decision 67): its long run is solved again at every draw, at the estimated habit,
+    with the housing-utility weight solved for. At the mode, the imported model given the same long-run values has the same
+    log-likelihood: two independent transcriptions of the dynamics agree away from the authors' numbers too."""
     model, _, mode = hand_written
     problem, likelihood, _ = _densities(model, mode)
     computed, status = complete_parameters(problem.system, {**problem.layout.fixed, **mode})
     assert int(status) == 0
-    # The housing-utility weight that makes the authors' system exactly solvable (docs/design/stage4-gate.md, Section 6.3).
-    np.testing.assert_allclose(computed["Ah"], 0.10770032090958538, rtol=1e-9)
-    # The imported model, with the same long-run values in place of the authors' stored ones.
-    their_model, stored, _ = imported
-    replaced = _in_authors_names(computed)
-    their_model = e.apply_edits(their_model, [e.SetPrior(name, fixed=value) for name, value in replaced.items()])
+    their_model, _, _ = imported
+    their_model = e.apply_edits(their_model, [e.SetPrior(name, fixed=value) for name, value in _in_authors_names(computed).items()])
     their_problem = prepare(their_model, load_manifest(DEMO / "data.yaml"))
     their_values = {f"stderr_{k}" if f"stderr_{k}" in their_model.parameters else k: v for k, v in _authors_mode(imported).items()}
     theirs = float(their_problem.log_likelihood(their_problem.layout.unconstrain(their_values)))
-    print(f"\n   own calibration (Ah = {float(computed['Ah']):.6f}): hand-written {likelihood:.10f}, imported {theirs:.10f}")
+    print(f"\n   mutatis version (Ah = {float(computed['Ah']):.6f}): hand-written {likelihood:.10f}, imported {theirs:.10f}")
     np.testing.assert_allclose(likelihood, theirs, rtol=1e-12)
-    # Releasing habit from its calibrated value (0.8) re-solves the long run at the estimated habit (0.90 at the mode), and changes
-    # nothing the dynamics use: with every target met exactly, habit moves only the scale of marginal utility in the long run, which
-    # the housing-utility weight and the labour weights absorb (the dynamics use only combinations such as Ah / (k_h_ss lambda_ss)).
-    # So the authors' holding habit at 0.8 for the steady state matters only because their steady state misses its targets.
-    released = e.RemoveParameter("aggregates_ss.b").apply(model)
-    problem_released, again, _ = _densities(released, mode)
-    moved, _ = complete_parameters(problem_released.system, {**problem_released.layout.fixed, **mode})
-    print(f"   habit released from 0.8 to the mode's {float(mode['b']):.4f}: log likelihood {again:.10f}; lambda_ss {float(computed['lambda_ss']):.6f} -> "
-          f"{float(moved['lambda_ss']):.6f}, Ah {float(computed['Ah']):.6f} -> {float(moved['Ah']):.6f}")
-    assert abs(float(moved["lambda_ss"]) / float(computed["lambda_ss"]) - 1) > 1e-3   # the long run did move
+    # Holding habit at its calibrated 0.8 in the long run, as the authors computed it (a device of the reproduction, decision 67):
+    # the housing-utility weight that makes the authors' system exactly solvable is then 0.1077 (docs/design/stage4-gate.md,
+    # Section 6.3) and the long run moves, but the likelihood does not: with every target met exactly, habit moves only the scale
+    # of marginal utility in the long run, which the housing-utility weight and the labour weights absorb (the dynamics use only
+    # combinations such as Ah / (k_h_ss lambda_ss)). So the authors' holding habit at 0.8 matters only because their steady state
+    # misses its targets.
+    held = e.AddParameter("aggregates_ss.b", Parameter(fixed=0.8)).apply(model)
+    problem_held, again, _ = _densities(held, mode)
+    at_calibrated, _ = complete_parameters(problem_held.system, {**problem_held.layout.fixed, **mode})
+    np.testing.assert_allclose(at_calibrated["Ah"], 0.10770032090958538, rtol=1e-9)
+    print(f"   habit held at 0.8 instead of the mode's {float(mode['b']):.4f}: log likelihood {again:.10f}; lambda_ss {float(computed['lambda_ss']):.6f} -> "
+          f"{float(at_calibrated['lambda_ss']):.6f}, Ah {float(computed['Ah']):.6f} -> {float(at_calibrated['Ah']):.6f}")
+    assert abs(float(at_calibrated["lambda_ss"]) / float(computed["lambda_ss"]) - 1) > 1e-3   # the long run did move
     np.testing.assert_allclose(again, likelihood, rtol=1e-12)
 
 

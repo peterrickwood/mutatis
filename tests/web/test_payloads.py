@@ -64,7 +64,7 @@ def test_every_toy_gives_complete_payloads(name, toy_store):
     loaded = estimates.load(result)
     panels = estimates.parameter_panels(loaded)
     for entry in panels["parameters"]:
-        if entry["kind"] == "fixed":   # a target of the calibrated toy: shown as its value
+        if entry["kind"] == "fixed":   # a target of the toy with long-run targets: shown as its value
             assert entry["fixed"] == result.model.parameters[entry["key"]].fixed
             continue
         assert entry["kind"] == "prior" and entry["prior_latex"]

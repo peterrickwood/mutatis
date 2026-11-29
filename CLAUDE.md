@@ -17,7 +17,7 @@ From *mutatis mutandis*, "the necessary changes having been made": change one as
 
 ## Status
 
-Under construction: stages 0 to 3 are built (foundations, Read's SVAR, a textbook DSGE, the read-only web inspector); stage 4 (the larger DSGE and its housing expansion) is under way: the housing model is written as blocks and matches Dynare; the base model and the edits between them are next. The design lives in these documents — read them before proposing or building anything:
+Under construction: stages 0 to 3 are built (foundations, Read's SVAR, a textbook DSGE, the read-only web inspector); stage 4 (the larger DSGE and its housing expansion) is under way: the housing model and the base model are written as blocks, the housing one matching Dynare; the edits between them are next. The design lives in these documents — read them before proposing or building anything:
 
 - [README.md](README.md) — what mutatis is: the concepts and the framework choices. No planning or staging goes in it.
 - [PLAN.md](PLAN.md) — the implementation plan and staging, with the status of each stage.

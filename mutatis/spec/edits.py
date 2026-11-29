@@ -339,9 +339,9 @@ def _same_outputs(target, old: Block, new: Block, substitute: dict[str, str]):
             out.add((name, tuple(substitute.get(i, i) for i in items)))
         return out
 
-    if old.calibration != new.calibration:
-        raise EditError(f"replace_block: {target!r} must stay {'a calibration block' if old.calibration else 'an ordinary block'}: "
-                        "a calibration block's outputs are parameters, an ordinary block's are variables")
+    if old.long_run != new.long_run:
+        raise EditError(f"replace_block: {target!r} must stay {'a long-run block' if old.long_run else 'an ordinary block'}: "
+                        "a long-run block's outputs are parameters, an ordinary block's are variables")
     if resolved(old.outputs) != resolved(new.outputs):
         raise EditError(f"replace_block: {target!r} must keep the same outputs: {sorted(old.outputs)} "
                         f"(with {substitute or 'no substitution'}) versus {sorted(new.outputs)}")

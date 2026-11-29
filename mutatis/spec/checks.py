@@ -31,12 +31,12 @@ def check(model: Model) -> list[Finding]:
     for name, text in model.calendar.items():
         findings += _parses(f"calendar.{name}", text)
     findings += _parameters("parameters", model.parameters, model)
-    produced, findings_produced = _produced(model, calibration=False)
-    derived, findings_derived = _produced(model, calibration=True)
+    produced, findings_produced = _produced(model, long_run=False)
+    derived, findings_derived = _produced(model, long_run=True)
     findings += findings_produced + findings_derived + _derived_names(model, produced, derived)
     fed = {variable for series, link in model.data.items() if link.feeds for variable in _expand(link.feeds, model, {})}
     for name, block in model.blocks.items():
-        findings += _block(name, block, model, derived if block.calibration else produced, set() if block.calibration else fed, derived)
+        findings += _block(name, block, model, derived if block.long_run else produced, set() if block.long_run else fed, derived)
     findings += _data(model, produced, fed, derived)
     for name, restriction in model.restrictions.items():
         findings += _parses(f"restrictions.{name}.quantity", restriction.quantity)
@@ -110,17 +110,17 @@ def instances(name: str, block: Block, model: Model):
 
 
 def derived_names(model: Model) -> set[str]:
-    """The names of the parameters that calibration blocks compute."""
-    return {port(o)[0] for name, block in model.blocks.items() if block.calibration
+    """The names of the parameters that long-run blocks compute."""
+    return {port(o)[0] for name, block in model.blocks.items() if block.long_run
             for _, instance, _ in instances(name, block, model) for o in instance.outputs}
 
 
-def _produced(model: Model, calibration: bool):
-    """What the blocks of one kind produce: variables (ordinary blocks) or computed parameters (calibration blocks)."""
+def _produced(model: Model, long_run: bool):
+    """What the blocks of one kind produce: variables (ordinary blocks) or computed parameters (long-run blocks)."""
     produced: dict[tuple[str, tuple[str, ...]], str] = {}
     findings = []
     for name, block in model.blocks.items():
-        if block.calibration != calibration:
+        if block.long_run != long_run:
             continue
         if block.over is not None and block.over[1] not in model.sets:
             findings.append(Finding(f"blocks.{name}", f"template over unknown set {block.over[1]!r}"))
@@ -145,9 +145,9 @@ def _derived_names(model: Model, produced, derived) -> list[Finding]:
     for name in sorted({name for name, _ in derived}):
         where = f"blocks.{derived[next(v for v in derived if v[0] == name)]}.outputs"
         if name in model.parameters:
-            findings.append(Finding(where, f"{name!r} is computed by a calibration block and also a model-level parameter"))
+            findings.append(Finding(where, f"{name!r} is computed by a long-run block and also a model-level parameter"))
         if name in variables:
-            findings.append(Finding(where, f"{name!r} is computed by a calibration block and also a variable"))
+            findings.append(Finding(where, f"{name!r} is computed by a long-run block and also a variable"))
     return findings
 
 
@@ -158,12 +158,12 @@ def _show(variable) -> str:
 
 def _block(name: str, block: Block, model: Model, produced, fed, derived) -> list[Finding]:
     """`produced`: what this block's inputs may come from (variables for an ordinary block, computed parameters for a
-    calibration block); `derived`: every computed parameter, which any block may use by name."""
+    long-run block); `derived`: every computed parameter, which any block may use by name."""
     where = f"blocks.{name}"
     findings = _parameters(f"{where}.parameters", block.parameters, model)
     for element, override in block.overrides.items():
-        if override.calibration != block.calibration:
-            findings.append(Finding(f"{where}.overrides.{element}", "an instance must be a calibration block exactly when its template is"))
+        if override.long_run != block.long_run:
+            findings.append(Finding(f"{where}.overrides.{element}", "an instance must be a long-run block exactly when its template is"))
     for shock_name, shock in block.shocks.items():
         findings += _distribution(f"{where}.shocks.{shock_name}", shock.distribution)
     for variable, text in block.initial.items():
@@ -194,19 +194,19 @@ def _block(name: str, block: Block, model: Model, produced, fed, derived) -> lis
                 findings.append(Finding(f"{label}.inputs", str(error)))
                 continue
             for variable in needed:
-                if block.calibration:
+                if block.long_run:
                     if variable not in produced:
-                        findings.append(Finding(f"{label}.inputs", f"{_show(variable)} is not an output of any calibration block"))
+                        findings.append(Finding(f"{label}.inputs", f"{_show(variable)} is not an output of any long-run block"))
                 elif variable not in produced and variable not in fed and variable[0] not in model.calendar:
                     findings.append(Finding(f"{label}.inputs", f"{_show(variable)} is not an output of any block, fed by any data series, or a calendar variable"))
         findings += _names(label, instance, block, model, {name for name, _ in derived})
-        if block.calibration:
+        if block.long_run:
             findings += _long_run(label, instance)
     return findings
 
 
 def _long_run(where: str, instance: Block) -> list[Finding]:
-    """A calibration block's equations and definitions hold in the long run: no time shifts, differences or expectations."""
+    """A long-run block's equations and definitions hold in the long run: no time shifts, differences or expectations."""
     findings = []
     texts = [(f"{where}.equations[{i}]", text) for i, text in enumerate(instance.equations)]
     texts += [(f"{where}.definitions.{name}", text) for name, text in instance.definitions.items()]
@@ -216,7 +216,7 @@ def _long_run(where: str, instance: Block) -> list[Finding]:
         except ParseError:
             continue  # reported by _names
         if _dynamic(expr):
-            findings.append(Finding(place, "a calibration block holds in the long run: no time shifts, differences (d) or expectations (E)"))
+            findings.append(Finding(place, "a long-run block has no time shifts, differences (d) or expectations (E)"))
     return findings
 
 
@@ -229,7 +229,7 @@ def _dynamic(expr: Expr) -> bool:
 
 
 def _names(where: str, instance: Block, template: Block, model: Model, derived: set[str]) -> list[Finding]:
-    """Every name in the equations and definitions refers to a port, parameter (including one a calibration block computes),
+    """Every name in the equations and definitions refers to a port, parameter (including one a long-run block computes),
     shock, definition, set, element or calendar variable."""
     allowed = {port(r)[0] for r in (*instance.inputs, *instance.outputs)}
     allowed |= set(instance.parameters) | set(template.parameters) | set(instance.shocks) | set(instance.definitions) | set(model.parameters) | derived

@@ -7,10 +7,12 @@
 #   - series that are computed but not observed (export and import values and volumes, the real exchange rate and total hours as
 #     observed series) and the always-zero aggregate technology shock and commodity land input are left out;
 #   - measurement errors are errors of the data links; the authors' six moving-average ones have size zero and are left out.
-# One difference that does change it: the long run is computed here by calibration blocks, and the authors' steady-state system
-# has no exact solution (docs/design/stage4-gate.md, Section 6.3). Here the housing-utility weight Ah is solved for instead of
-# fixed at 0.3. With the authors' stored steady-state values in place of the calibration blocks, this model's log-likelihood and
-# log prior density at the published posterior mode equal Dynare's (tests/test_stage4_gibbs_hambur_nodari2018.py).
+# This file is the mutatis version (decision 67). What changes the likelihood: the long run is computed here by long-run blocks,
+# solved again at every draw, and the authors' steady-state system has no exact solution (docs/design/stage4-gate.md, Section 6.3),
+# so here the housing-utility weight Ah is solved for instead of fixed at 0.3. Habit in the long run is the estimated habit, not
+# the authors' calibrated 0.8 (on its own this leaves the likelihood unchanged: decision 66). The reproduction of the paper puts
+# the authors' stored steady-state values in place of the long-run blocks; with them, this model's log-likelihood and log prior
+# density at the published posterior mode equal Dynare's (tests/test_stage4_gibbs_hambur_nodari2018.py).
 #
 # Names: sectors n (non-traded), m (manufacturing, the other traded goods), z (commodities), h (housing); f is imports. Variables
 # follow the authors' names with the sector as an index (h[n] is the authors' h_n), except: labour (their h, the bundle of hours),
@@ -99,7 +101,7 @@ parameters:
   sd_infl_star: {fixed: 0.0638}
   sd_p_star_z: {fixed: 6.3080}
 
-  # Calibration targets and fixed long-run values (the authors' calcss_external.m and calibrations_baseline.mod)
+  # Long-run targets and fixed long-run values (the authors' calcss_external.m and calibrations_baseline.mod)
   cash_rate:          {fixed: 0.06}      # annual, in the long run: sets the discount factor
   hours_worked:       {fixed: 0.3333333333333333}
   hours_share:        {fixed: [0.603, 0.2416, 0.07644], shape: [priced]}               # of hours, by n, m, h
@@ -128,20 +130,20 @@ parameters:
   start_omega: {fixed: [0.397, 0.112, 0.245], shape: [priced]}
 
 blocks:
-  # --- The long run: calibration blocks (decision 65) ------------------------------------------------------------------------
+  # --- The long run: long-run blocks (decisions 65, 69) ----------------------------------------------------------------------
   # The authors' steady-state system (calcss_external.m), with one change: the housing-utility weight Ah is solved for and the
   # level of labour disutility Al is fixed, because with eta = sigma only Al times each sector's weight matters, and the authors'
-  # system has no exact solution (docs/design/stage4-gate.md, Section 6.3). Habit is held at its calibrated 0.8, as the authors
-  # computed the steady state once at that value.
+  # system has no exact solution (docs/design/stage4-gate.md, Section 6.3). Habit is the estimated one; the authors computed the
+  # steady state once with habit at 0.8, which the reproduction in the test restores.
   discounting:
-    calibration: true
+    long_run: true
     outputs: [beta]
     steady_state: {beta: "1.0"}
     equations:
       - "beta * (1 + cash_rate)^(1/4) = mubar * pibar"
 
   "rental_rate_ss[j in production]":
-    calibration: true
+    long_run: true
     inputs: [beta]
     outputs: ["rk_ss[j]"]
     steady_state: {rk_ss: "start_rk_ss[j]"}
@@ -149,7 +151,7 @@ blocks:
       - "rk_ss[j] = mubar / beta - (1 - delta[j])"
     overrides:
       h:   # housing also gives utility, so its rent is lower
-        calibration: true
+        long_run: true
         inputs: [beta, Ah, "k_ss[h]", lambda_ss]
         outputs: ["rk_ss[h]"]
         steady_state: {rk_ss: "start_rk_ss[j]"}
@@ -157,7 +159,7 @@ blocks:
           - "rk_ss[h] = mubar * (1 / beta + Ah / (k_ss[h] * lambda_ss)) - (1 - delta[h])"
 
   "labour_supply_ss[j in production]":
-    calibration: true
+    long_run: true
     inputs: ["w_ss[j]", lambda_ss, labour_ss, "h_ss[j]"]
     outputs: ["xi_l[j]"]
     steady_state: {xi_l: "start_xi_l[j]"}
@@ -165,7 +167,7 @@ blocks:
       - "w_ss[j] * lambda_ss = Al * labour_ss^(eta - sigma) * h_ss[j]^sigma * xi_l[j]"
 
   labour_bundle_ss:
-    calibration: true
+    long_run: true
     inputs: ["xi_l[production]", "h_ss[production]"]
     outputs: [labour_ss, total_hours_ss]
     steady_state: {labour_ss: "0.447", total_hours_ss: "0.333"}
@@ -174,7 +176,7 @@ blocks:
       - "total_hours_ss = sum(j in production: h_ss[j])"
 
   "hours_ss[j in production]":
-    calibration: true
+    long_run: true
     inputs: [total_hours_ss]
     outputs: ["h_ss[j]"]
     steady_state: {h_ss: "start_h_ss[j]"}
@@ -182,7 +184,7 @@ blocks:
       - "h_ss[j] = hours_share[j] * total_hours_ss"
     overrides:
       z:   # the commodity sector works the rest of the hours
-        calibration: true
+        long_run: true
         inputs: [total_hours_ss]
         outputs: ["h_ss[z]"]
         steady_state: {h_ss: "start_h_ss[j]"}
@@ -190,7 +192,7 @@ blocks:
           - "total_hours_ss = hours_worked"
 
   "wage_ss[j in production]":
-    calibration: true
+    long_run: true
     inputs: ["h_ss[j]", "k_ss[j]", "rk_ss[j]"]
     outputs: ["w_ss[j]"]
     steady_state: {w_ss: "start_w_ss[j]"}
@@ -198,7 +200,7 @@ blocks:
       - "h_ss[j] / k_ss[j] = alpha_h[j] * rk_ss[j] / (alpha_k[j] * w_ss[j] * mubar)"
     overrides:
       z:
-        calibration: true
+        long_run: true
         inputs: ["h_ss[z]", q_ss, "y_ss[z]"]
         outputs: ["w_ss[z]"]
         steady_state: {w_ss: "start_w_ss[j]"}
@@ -206,7 +208,7 @@ blocks:
           - "h_ss[z] = alpha_h[z] * q_ss * p_star_z_ss * y_ss[z] / w_ss[z]"
 
   "production_ss[j in production]":
-    calibration: true
+    long_run: true
     inputs: ["y_ss[j]", "h_ss[j]", "z_ss[j]"]
     outputs: ["k_ss[j]"]
     steady_state: {k_ss: "start_k_ss[j]"}
@@ -214,7 +216,7 @@ blocks:
       - "y_ss[j] = abar[j] * h_ss[j]^alpha_h[j] * (k_ss[j] / mubar)^alpha_k[j] * z_ss[j]^alpha_z[j]"
 
   "materials_ss[j in production]":
-    calibration: true
+    long_run: true
     inputs: ["k_ss[j]", "rk_ss[j]", q_ss]
     outputs: ["z_ss[j]"]
     steady_state: {z_ss: "start_z_ss[j]"}
@@ -222,7 +224,7 @@ blocks:
       - "z_ss[j] / k_ss[j] = alpha_z[j] * rk_ss[j] / (alpha_k[j] * p_star_z_ss * q_ss * mubar)"
     overrides:
       z:
-        calibration: true
+        long_run: true
         inputs: ["y_ss[z]"]
         outputs: ["z_ss[z]"]
         steady_state: {z_ss: "start_z_ss[j]"}
@@ -230,7 +232,7 @@ blocks:
           - "z_ss[z] = alpha_z[z] * y_ss[z]"
 
   "price_ss[j in production]":   # price is a markup on marginal cost
-    calibration: true
+    long_run: true
     inputs: ["w_ss[j]", "rk_ss[j]", q_ss]
     outputs: ["p_ss[j]"]
     steady_state: {p_ss: "start_p_ss[j]"}
@@ -238,7 +240,7 @@ blocks:
       - "(theta[j] - 1) / theta[j] = 1 / (p_ss[j] * abar[j]) * (w_ss[j] / alpha_h[j])^alpha_h[j] * (rk_ss[j] / alpha_k[j])^alpha_k[j] * (q_ss * p_star_z_ss / alpha_z[j])^alpha_z[j]"
     overrides:
       z:
-        calibration: true
+        long_run: true
         inputs: [q_ss]
         outputs: ["p_ss[z]"]
         steady_state: {p_ss: "start_p_ss[j]"}
@@ -246,7 +248,7 @@ blocks:
           - "p_ss[z] = q_ss * p_star_z_ss"
 
   "output_ss[j in production]":   # what is produced is bought
-    calibration: true
+    long_run: true
     inputs: ["omega[priced]", "p_ss[j]", dfd_ss]
     outputs: ["y_ss[j]"]
     steady_state: {y_ss: "start_y_ss[j]"}
@@ -254,14 +256,14 @@ blocks:
       - "y_ss[j] = omega[j] * p_ss[j]^(-zeta) * dfd_ss"
     overrides:
       m:
-        calibration: true
+        long_run: true
         inputs: [y_d_m_ss, y_x_m_ss]
         outputs: ["y_ss[m]"]
         steady_state: {y_ss: "start_y_ss[j]"}
         equations:
           - "y_ss[m] = y_d_m_ss + y_x_m_ss"
       z:
-        calibration: true
+        long_run: true
         inputs: ["k_ss[z]", q_ss, "rk_ss[z]"]
         outputs: ["y_ss[z]"]
         steady_state: {y_ss: "start_y_ss[j]"}
@@ -269,7 +271,7 @@ blocks:
           - "k_ss[z] / mubar = alpha_k[z] * q_ss * p_star_z_ss * y_ss[z] / rk_ss[z]"
 
   "value_added_ss[j in production]":
-    calibration: true
+    long_run: true
     inputs: ["y_ss[j]", p_z_ss, "z_ss[j]", "p_ss[j]"]
     outputs: ["y_va_ss[j]", "inve_ss[j]"]
     steady_state: {y_va_ss: "start_y_va_ss[j]", inve_ss: "start_inve_ss[j]"}
@@ -278,7 +280,7 @@ blocks:
       - "inve_ss[j] = k_ss[j] * (mubar - 1 + delta[j]) / mubar"
 
   "demand_share_ss[j in priced]":   # weights in what people buy, set so that each sector has its share of value added
-    calibration: true
+    long_run: true
     inputs: [q_ss, "z_ss[production]", y_nva_ss, "p_ss[production]", dfd_ss]
     outputs: ["omega[j]"]
     steady_state: {omega: "start_omega[j]"}
@@ -286,7 +288,7 @@ blocks:
       - "omega[j] = (value_added_share[j] + q_ss * p_star_z_ss * z_ss[j] / y_nva_ss) * p_ss[j]^zeta / (dfd_ss * p_ss[j] / y_nva_ss)"
     overrides:
       m:
-        calibration: true
+        long_run: true
         inputs: [q_ss, "z_ss[production]", y_nva_ss, "p_ss[production]", dfd_ss, y_x_m_ss]
         outputs: ["omega[m]"]
         steady_state: {omega: "start_omega[j]"}
@@ -294,13 +296,11 @@ blocks:
           - "omega[m] = (value_added_share[m] + q_ss * p_star_z_ss * z_ss[m] / y_nva_ss - y_x_m_ss * p_ss[m] / y_nva_ss) * p_ss[m]^zeta / (dfd_ss * p_ss[m] / y_nva_ss)"
 
   aggregates_ss:
-    calibration: true
+    long_run: true
     inputs: ["omega[priced]", "p_ss[production]", "y_ss[production]", "z_ss[production]", "y_va_ss[production]", "inve_ss[production]",
              "k_ss[production]", beta]
     outputs: [q_ss, omega_f, p_f_ss, z_x_ss, c_ss, investment_ss, lambda_ss, y_nva_ss, gdp_ss, omega_m_star, g_ss, dfd_ss, Ah,
               y_d_m_ss, y_x_m_ss, y_f_ss, k_h_ss, p_z_ss]
-    parameters:
-      b: {fixed: 0.8}   # habit, held at its calibrated value
     steady_state: {q_ss: "0.394", omega_f: "0.247", p_f_ss: "0.394", z_x_ss: "0.534", c_ss: "1.61", investment_ss: "0.646", lambda_ss: "0.623",
                    y_nva_ss: "2.88", gdp_ss: "2.88", omega_m_star: "0.654", g_ss: "0.649", dfd_ss: "2.9", Ah: "0.3", y_d_m_ss: "0.191",
                    y_x_m_ss: "0.183", y_f_ss: "1.51", k_h_ss: "17.5", p_z_ss: "0.394"}

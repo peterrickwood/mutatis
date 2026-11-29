@@ -101,28 +101,28 @@ class System:
     model_variables: tuple[str, ...] = field(default=())
     restrictions: tuple[tuple[str, str, str], ...] = field(default=())   # (name, quantity, requirement), as in the specification
     steady_state: tuple[tuple[str, Expr], ...] = field(default=())         # (variable, its resting value), in the order given
-    calibration: "Calibration | None" = None                                 # the calibration blocks, if any (decision 65)
+    long_run: "LongRun | None" = None                                       # the long-run blocks, if any (decisions 65, 69)
 
     def parameter_shapes(self) -> dict:
-        """Every parameter's shape, including those calibration blocks compute, as JAX shape structures."""
+        """Every parameter's shape, including those long-run blocks compute, as JAX shape structures."""
         shapes = {key: jax.ShapeDtypeStruct(info.shape, jnp.float64) for key, info in self.parameters.items()}
-        if self.calibration is not None:
-            shapes.update({key: jax.ShapeDtypeStruct(slot.positions.shape, jnp.float64) for key, slot in self.calibration.slots.items()})
+        if self.long_run is not None:
+            shapes.update({key: jax.ShapeDtypeStruct(slot.positions.shape, jnp.float64) for key, slot in self.long_run.slots.items()})
         return shapes
 
-    def with_calibration(self, params: dict, x) -> dict:
-        """The parameter values plus those the calibration blocks compute, read from the flat vector x."""
-        return {**params, **{key: x[slot.positions] for key, slot in self.calibration.slots.items()}}
+    def with_long_run(self, params: dict, x) -> dict:
+        """The parameter values plus those the long-run blocks compute, read from the flat vector x."""
+        return {**params, **{key: x[slot.positions] for key, slot in self.long_run.slots.items()}}
 
-    def calibration_residual(self, x, params):
-        """The calibration blocks' equations, all zero when x holds the computed parameters."""
-        values = Values(None, None, None, None, None, self.with_calibration(params, x))
-        return jnp.concatenate([jnp.ravel(evaluate(e.expr, self.layout, values)) for e in self.calibration.equations])
+    def long_run_residual(self, x, params):
+        """The long-run blocks' equations, all zero when x holds the computed parameters."""
+        values = Values(None, None, None, None, None, self.with_long_run(params, x))
+        return jnp.concatenate([jnp.ravel(evaluate(e.expr, self.layout, values)) for e in self.long_run.equations])
 
-    def calibration_guess(self, params) -> jnp.ndarray:
-        """Where solving the calibration blocks starts: their `steady_state` values (one where none is given)."""
-        x = jnp.ones(self.calibration.size)
-        for positions, expr in self.calibration.start:
+    def long_run_guess(self, params) -> jnp.ndarray:
+        """Where solving the long-run blocks starts: their `steady_state` values (one where none is given)."""
+        x = jnp.ones(self.long_run.size)
+        for positions, expr in self.long_run.start:
             value = evaluate(expr, self.layout, Values(None, None, None, None, None, params))
             x = x.at[positions.reshape(-1)].set(jnp.broadcast_to(value, positions.shape).reshape(-1))
         return x
@@ -169,8 +169,8 @@ class System:
 
 
 @dataclass(frozen=True)
-class Calibration:
-    """The calibration blocks, compiled: the parameters they compute sit in one flat vector x, found by solving their equations."""
+class LongRun:
+    """The long-run blocks, compiled: the parameters they compute sit in one flat vector x, found by solving their equations."""
 
     slots: dict[str, Slot]                       # each computed parameter's positions in x, and the sets it runs over
     labels: tuple[str, ...]                      # one per entry of x
@@ -190,7 +190,7 @@ def compile_model(model: Model) -> System:
     scheme, factor = parse_scheme(model.expectations)
     sets = model.sets
     variable_axes, outside_axes, block_outputs = _variables(model)
-    derived_axes, derived_outputs = _variables(model, calibration=True)[::2]
+    derived_axes, derived_outputs = _variables(model, long_run=True)[::2]
     parameters = _parameters(model)
     if factor is not None and factor not in model.parameters:
         raise CompileError(f"the discounting factor {factor!r} must be a model-level parameter")
@@ -198,7 +198,7 @@ def compile_model(model: Model) -> System:
 
     reducer = LagReducer()
     equations, shocks, initial, steady = [], {}, {}, []
-    calibration_equations, calibration_start = [], []
+    long_run_equations, long_run_start = [], []
     derived_slots, derived_labels = _slots(derived_axes, sets)
     for name, block in model.blocks.items():
         for label, instance, binding in instances(name, block, model):
@@ -207,7 +207,7 @@ def compile_model(model: Model) -> System:
             if block.over and instance is not block:  # a replaced instance: its own parameters
                 parameter_keys.update({p: f"{label}.{p}" for p in instance.parameters})
             shock_keys = {s: (f"{label}.{s}" if instance is not block else f"{name}.{s}") for s in instance.shocks}
-            if block.calibration:   # holds in the long run, among parameters only
+            if block.long_run:   # holds in the long run, among parameters only
                 scope = Scope(parameter_keys, {}, set(), set(), sets)
             else:
                 scope = Scope(parameter_keys, shock_keys, set(variable_axes), set(outside_axes), sets)
@@ -217,15 +217,15 @@ def compile_model(model: Model) -> System:
                 parsed = parse_expression(text)
                 residual = Binary("-", parsed.left, parsed.right)
                 residual = resolve(unroll(inline_definitions(substitute(residual, bindings), definitions), sets), scope)
-                if block.calibration:
-                    calibration_equations.append(EquationInfo(label, residual, text))
+                if block.long_run:
+                    long_run_equations.append(EquationInfo(label, residual, text))
                 else:
                     residual = apply_scheme(expand_differences(residual), scheme, factor)
                     equations.append(EquationInfo(label, reducer.equation(residual), text))
-            if block.calibration:
+            if block.long_run:
                 for variable, text in instance.steady_state.items():
                     start = resolve(unroll(substitute(parse_expression(text), bindings), sets), scope)
-                    calibration_start.append((_covered(derived_slots[variable], instance, variable, binding, sets), start))
+                    long_run_start.append((_covered(derived_slots[variable], instance, variable, binding, sets), start))
                 continue
             for s, info in instance.shocks.items():
                 key = shock_keys[s]
@@ -266,16 +266,16 @@ def compile_model(model: Model) -> System:
     shock_slots, shock_labels = _slots({k: s.axes for k, s in shocks.items()}, sets)
     layout = Layout(variable_slots, shock_slots, outside_slots, {**{k: p.axes for k, p in parameters.items()}, **derived_axes}, sets)
     model_variables = tuple(v for v in variable_axes if v not in reducer.auxiliary)
-    calibration = None
+    long_run = None
     if derived_axes:
-        calibration = Calibration(derived_slots, derived_labels, tuple(calibration_equations), tuple(calibration_start),
+        long_run = LongRun(derived_slots, derived_labels, tuple(long_run_equations), tuple(long_run_start),
                                   {label: tuple(_labels(outputs, sets)) for label, outputs in derived_outputs.items()})
     system = System(model.name, sets, layout, variable_labels, shock_labels, outside_labels, parameters, shocks, outside_info, tuple(equations),
                     {label: tuple(_labels(outputs, sets)) for label, outputs in block_outputs.items()}, tuple(observations), tuple(auxiliary_series),
                     initial, dict(reducer.auxiliary), any(_has_expectation(e.expr) for e in equations),
                     all(_degree(e.expr) <= 1 for e in equations) and all(_degree(o.expr) <= 1 for o in observations),
                     _presample(reducer.auxiliary), model_variables,
-                    tuple((name, r.quantity, r.require) for name, r in model.restrictions.items()), tuple(steady), calibration)
+                    tuple((name, r.quantity, r.require) for name, r in model.restrictions.items()), tuple(steady), long_run)
     _count(system)
     return system
 
@@ -312,13 +312,13 @@ def _port_axes(reference, sets, binding, template_set) -> tuple[str, tuple]:
     return name, tuple(axes)
 
 
-def _variables(model: Model, calibration: bool = False):
-    """The axes of every variable, the outside variables, and each block instance's outputs. With `calibration`, the same for
-    the parameters calibration blocks compute (the outside variables are then irrelevant)."""
+def _variables(model: Model, long_run: bool = False):
+    """The axes of every variable, the outside variables, and each block instance's outputs. With `long_run`, the same for
+    the parameters long-run blocks compute (the outside variables are then irrelevant)."""
     variable_axes: dict[str, tuple] = {}
     block_outputs: dict[str, list[str]] = {}
     for name, block in model.blocks.items():
-        if block.calibration != calibration:
+        if block.long_run != long_run:
             continue
         for label, instance, binding in instances(name, block, model):
             outputs = []
@@ -335,7 +335,7 @@ def _variables(model: Model, calibration: bool = False):
             variable, axes = _port_axes(link.feeds, model.sets, {}, None)
             outside_axes.setdefault(variable, axes)
     for name, block in model.blocks.items():
-        if block.calibration:
+        if block.long_run:
             continue
         for _, instance, binding in instances(name, block, model):
             for reference in instance.inputs:
@@ -489,8 +489,8 @@ def _count(system: System) -> None:
     params = system.parameter_shapes()
     n, k, m = len(system.variable_labels), len(system.shock_labels), len(system.outside_labels)
     rows_by_block: dict[str, int] = {}
-    if system.calibration is not None:
-        _count_calibration(system, params)
+    if system.long_run is not None:
+        _count_long_run(system, params)
     for equation in system.equations:
         def one(lead, now, lag, shocks, outside, params, expr=equation.expr):
             return jnp.ravel(evaluate(expr, system.layout, Values(lead, now, lag, shocks, outside, params)))
@@ -508,13 +508,13 @@ def _count(system: System) -> None:
         raise CompileError("each block needs one equation per output:\n  " + "\n  ".join(problems))
 
 
-def _count_calibration(system: System, params) -> None:
-    calibration = system.calibration
+def _count_long_run(system: System, params) -> None:
+    long_run = system.long_run
     rows: dict[str, int] = {}
-    for equation in calibration.equations:
+    for equation in long_run.equations:
         shape = jax.eval_shape(lambda p, e=equation.expr: jnp.ravel(evaluate(e, system.layout, Values(None, None, None, None, None, p))), params)
         rows[equation.block] = rows.get(equation.block, 0) + shape.shape[0]
     problems = [f"{label}: {rows.get(label, 0)} equation rows for {len(outputs)} outputs ({', '.join(outputs)})"
-                for label, outputs in calibration.outputs_by_block.items() if rows.get(label, 0) != len(outputs)]
+                for label, outputs in long_run.outputs_by_block.items() if rows.get(label, 0) != len(outputs)]
     if problems:
-        raise CompileError("each calibration block needs one equation per output:\n  " + "\n  ".join(problems))
+        raise CompileError("each long-run block needs one equation per output:\n  " + "\n  ".join(problems))
