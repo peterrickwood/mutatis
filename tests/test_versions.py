@@ -74,3 +74,10 @@ def test_compare_lists_the_edits_and_the_changes(tmp_path):
     text = runs.compare(base, changed)
     assert '"set_prior": {"target": "dynamics.Sigma", "prior": "inverse_wishart(df=10, scale=identity)"}' in text
     assert "dynamics.B[a, b]" in text and "not defined" in text
+
+
+def test_the_run_command_offers_every_sampler():
+    from mutatis.__main__ import METHODS
+    from mutatis.infer.estimate import SAMPLERS
+
+    assert set(METHODS) == {"auto", *SAMPLERS}

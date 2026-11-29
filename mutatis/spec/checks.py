@@ -291,4 +291,7 @@ def _data(model: Model, produced, fed, derived) -> list[Finding]:
             allowed = variables | set(link.parameters) | set(model.parameters) | {name for name, _ in derived} | set(model.sets) | {str(x) for v in model.sets.values() for x in v}
             for name in sorted(_free_names(expr) - allowed):
                 findings.append(Finding(f"{where}.observes", f"{name!r} is not a model variable"))
+            if not _free_names(expr) & (variables | set(model.calendar)) and link.error is None:
+                findings.append(Finding(where, "observes no variable, so it is a long-run observation (one number, decision 72): it needs "
+                                               "an error distribution; to hold a long-run value exactly, use a long-run block"))
     return findings

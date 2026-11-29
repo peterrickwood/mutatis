@@ -110,3 +110,33 @@ demean: true
     assert np.isnan(data.series["b"][0])
     np.testing.assert_allclose(data.series["b"][1:], [-2.0, 2.0])
 
+
+
+def test_single_values_in_a_manifest_are_kept_out_of_demeaning(tmp_path, monkeypatch):
+    """A long-run observation is one number (decision 72): given, or a series' mean over the sample, taken before demeaning."""
+    import openpyxl
+
+    book = openpyxl.Workbook()
+    sheet = book.active
+    sheet.title = "Input"
+    for row in [("date", "a"), ("1999Q1", 1.0), ("1999Q2", 2.0), ("1999Q3", 6.0), ("1999Q4", 10.0)]:
+        sheet.append(row)
+    book.save(tmp_path / "data.xlsx")
+    checksum = hashlib.sha256((tmp_path / "data.xlsx").read_bytes()).hexdigest()
+    monkeypatch.setenv("MUTATIS_CACHE", str(tmp_path / "cache"))
+    (tmp_path / "manifest.yaml").write_text(f"""
+source: {{url: {(tmp_path / 'data.xlsx').as_uri()}, sha256: "{checksum}", sheet: Input, date_column: date}}
+sample: {{first: 1999Q1, last: 1999Q3}}
+demean: true
+values:
+  a_average: {{mean_of: a, source: the sample mean of a}}
+  share: {{value: 0.225, source: a published average}}
+  plain: 1.5
+""")
+    data = manifest.load_manifest(tmp_path / "manifest.yaml")
+    np.testing.assert_allclose(data.series["a"], [-2.0, -1.0, 3.0])
+    for name, value in [("a_average", 3.0), ("share", 0.225), ("plain", 1.5)]:
+        assert data.series[name][-1] == value and np.isnan(data.series[name][:-1]).all()
+    (tmp_path / "manifest.yaml").write_text((tmp_path / "manifest.yaml").read_text().replace("mean_of: a,", "mean_of: missing,"))
+    with pytest.raises(DataError, match="no series 'missing'"):
+        manifest.load_manifest(tmp_path / "manifest.yaml")

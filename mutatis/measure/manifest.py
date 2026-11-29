@@ -12,6 +12,9 @@ A manifest is a small YAML file:
       date_column: ""            # (a date column with an empty heading)
     sample: {first: 1984Q1, last: 2019Q4}
     demean: true                 # optional: subtract each series' mean over the sample (Dynare's prefilter=1)
+    values:                      # optional: single numbers, observed once (long-run observations, decision 72)
+      public_demand_share: {value: 0.225, source: where the number comes from}
+      mining_share: {mean_of: mining_share_series}    # a series' mean over the sample, before any demeaning
     attribution: who made the data, and on what terms
 
 `load_manifest` downloads the file once into a cache outside the repository (~/.cache/mutatis, or $MUTATIS_CACHE), checks the
@@ -25,6 +28,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+import numpy as np
 import yaml
 
 from mutatis.measure.data import DataError, Dataset
@@ -69,4 +73,19 @@ def load_manifest(path: str | Path) -> Dataset:
         dataset = Dataset.read_csv(scratch, source.get("first_date"))
     sample = manifest.get("sample", {})
     dataset = dataset.between(sample.get("first"), sample.get("last"))
-    return dataset.demeaned() if manifest.get("demean", False) else dataset
+    values = {name: _value(name, given, dataset) for name, given in (manifest.get("values") or {}).items()}
+    dataset = dataset.demeaned() if manifest.get("demean", False) else dataset
+    return dataset.with_values(values) if values else dataset
+
+
+def _value(name: str, given, dataset: Dataset) -> float:
+    """One entry of `values`: a number, {value: number}, or {mean_of: series} (its mean over the sample, before demeaning)."""
+    if isinstance(given, (int, float)):
+        return float(given)
+    if isinstance(given, dict) and set(given) - {"source"} == {"value"}:
+        return float(given["value"])
+    if isinstance(given, dict) and set(given) - {"source"} == {"mean_of"}:
+        if given["mean_of"] not in dataset.series:
+            raise DataError(f"values.{name}: no series {given['mean_of']!r} to take the mean of")
+        return float(np.nanmean(dataset.series[given["mean_of"]]))
+    raise DataError(f"values.{name}: give a number, {{value: number}} or {{mean_of: series}} (each with an optional source)")

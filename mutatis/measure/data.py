@@ -71,6 +71,17 @@ class Dataset:
         stop = self.dates.index(last) + 1 if last else len(self.dates)
         return Dataset(self.dates[start:stop], {k: v[start:stop] for k, v in self.series.items()})
 
+    def with_values(self, values: dict[str, float]) -> "Dataset":
+        """Single numbers observed once, such as a long-run share (decision 72): each becomes a series with its value at the last
+        date and missing elsewhere. What such a series observes does not change over time, so which date matters only in that it
+        must be one the likelihood covers: the first periods may serve only to read the starting state from the data, the last
+        never does. Missing values then make the Kalman filter add exactly one term to the likelihood for it."""
+        clash = set(values) & set(self.series)
+        if clash:
+            raise DataError(f"{sorted(clash)} are already series of this dataset")
+        added = {name: np.r_[np.full(len(self.dates) - 1, np.nan), float(value)] for name, value in values.items()}
+        return Dataset(self.dates, {**self.series, **added})
+
     def demeaned(self) -> "Dataset":
         """Each series minus its mean over the values present (as Dynare's `prefilter=1` does with the estimation sample)."""
         return Dataset(self.dates, {k: v - np.nanmean(v) for k, v in self.series.items()})

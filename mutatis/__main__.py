@@ -14,6 +14,8 @@ from pathlib import Path
 
 import yaml
 
+METHODS = ["auto", "smc", "nuts", "mcmc", "exact_regression"]   # 'auto' and every sampler of mutatis.infer.estimate (a test keeps them in step)
+
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="mutatis", description="Estimate a model, change it, compare the versions.")
@@ -36,7 +38,8 @@ def main(argv=None) -> int:
     est.add_argument("--particles", type=int, help="SMC particles")
     est.add_argument("--draws", type=int, help="draws from the exact formula")
     est.add_argument("--route", default="auto", choices=["auto", "read_off", "kalman", "sample"])
-    est.add_argument("--method", default="auto", choices=["auto", "smc", "nuts", "exact_regression"])
+    est.add_argument("--method", default="auto", choices=METHODS)
+    est.add_argument("--max-seconds", type=float, help="the general sampler's (mcmc) time limit for the whole run")
     cmp_ = commands.add_parser("compare", help="compare two stored results")
     cmp_.add_argument("first")
     cmp_.add_argument("second")
@@ -95,7 +98,7 @@ def main(argv=None) -> int:
     edits = [e for path in args.edits for e in load_edit_file(path)]
     report = tuple(yaml.safe_load(Path(args.report).read_text())) if args.report else ()
     dataset = load_manifest(args.data) if args.data.endswith((".yaml", ".yml")) else Dataset.read_csv(args.data)
-    options = {k: v for k, v in {"n_particles": args.particles, "n_draws": args.draws}.items() if v is not None}
+    options = {k: v for k, v in {"n_particles": args.particles, "n_draws": args.draws, "max_seconds": args.max_seconds}.items() if v is not None}
     result = runs.run(model, dataset, store=args.store, edits=edits, seed=args.seed, route=args.route, method=args.method, report=report, **options)
     print(f"stored in {result.folder}  ({result.run['method']}, {result.run['route']})")
     if result.summary.get("converged") is False:

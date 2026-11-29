@@ -787,3 +787,29 @@ equation stands out. Freeing the non-traded sector's technology, depreciation an
 step failed, probably in the long-run search). So the three-sector model is the housing paper's in structure as far as can be
 judged, but it is not reproduced exactly, and why is not known: the assumed long-run settings of an unpublished model, a fit stuck
 away from the best, or a structural difference are all possible.
+
+**72. A long-run observation is a data link whose expression has no variable: it observes one number, with an error (agreed in
+discussion 2026-11-29: option (b), data with an error in the likelihood, rather than a density on a quantity in the prior).** For
+example `public_demand: {observes: "g_ss / y_nva_ss", error: "normal(0, 0.01)"}`, where `g_ss` and `y_nva_ss` are computed by
+long-run blocks, or any expression in parameters. Nothing new was needed in the likelihood: such a link's row of the observation
+matrix is zero and its constant is the model's long-run value, so its data series holds the observed number at the sample's last
+date and is missing elsewhere (`Dataset.with_values`), and the Kalman filter's handling of missing values adds exactly the
+error's log density at the observed number minus the model's. The last date, because the first periods may serve only to read
+the starting state from the data (a first try at the first date lost the observation in a VAR; the test caught it). A data
+manifest gives such numbers under `values:`, each a number or the mean of a series over the sample, taken before any demeaning.
+The check requires an error distribution on such a link: to hold a long-run value exactly is a long-run block's job (decision
+65), and an exact observation of a constant would make the filter's covariance singular. A consequence: a model whose other series
+are observed exactly, whose shocks were read off the data, moves to the Kalman filter when it gains one. Second consumers
+(`tests/infer/test_long_run_observations.py`): the growth toy with long-run targets observing its computed capital, and the
+two-variable VAR observing a parameter; in both the likelihood changes by exactly that one term. With this, the soft version of a
+target (decision 67's direction) is a target parameter with a prior plus a long-run observation of what it sets, or of a share
+that no long-run block targets (Table 2's rows that the base model does not match, for example). Alternative: a density on a
+quantity added to the prior ("priors on behaviour"), which differs in bookkeeping and in how a sampler that brings the data in
+gradually treats it.
+
+**73. No compilation cache for users (decided 2026-11-29: a cache would have to be managed); the run command offers every sampler.**
+Measured on the housing model: turning a specification into a posterior problem takes 1.3 s, compiling the likelihood 8 s and its
+gradient 13 s, once per process; at the posterior mode one likelihood then takes 0.15 s and its gradient 0.55 s (8 CPUs). The
+tests and sampler benchmarks keep their own JAX cache (`.jax_cache`, ignored by git). `python -m mutatis run --method` now offers
+`mcmc`, the general sampler of decision 43, with `--max-seconds` for its time limit; a test keeps the command's list equal to
+`mutatis.infer.estimate.SAMPLERS`. The automatic choice is unchanged (parked item 2).
