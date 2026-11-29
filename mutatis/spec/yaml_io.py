@@ -10,9 +10,8 @@ from typing import Any
 
 import yaml
 
-from mutatis.spec.model import Block, DataLink, Model, Parameter, Restriction, Shock
+from mutatis.spec.model import Block, DataLink, Model, Parameter, Restriction, Shock, block_key, parse_block_key
 
-_TEMPLATE_KEY = re.compile(r"^\s*([A-Za-z_]\w*)\s*\[\s*([A-Za-z_]\w*)\s+in\s+([A-Za-z_]\w*)\s*\]\s*$")
 _SHOCK_KEY = re.compile(r"^\s*([A-Za-z_]\w*)\s*(?:\[\s*([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s*\])?\s*$")
 _RANGE = re.compile(r"^\s*(-?\d+)\s*\.\.\s*(-?\d+)\s*$")
 
@@ -97,8 +96,7 @@ def model_from_dict(value: dict) -> Model:
     _check_keys("model", value, {"model", "time", "sets", "calendar", "expectations", "parameters", "blocks", "data", "restrictions"})
     blocks = {}
     for key, block in (value.get("blocks") or {}).items():
-        template = _TEMPLATE_KEY.match(str(key))
-        name, over = (template.group(1), (template.group(2), template.group(3))) if template else (str(key), None)
+        name, over = parse_block_key(key)
         if name in blocks:
             raise SpecError(f"blocks: {name!r} appears twice")
         built = block_from_dict(f"blocks.{name}", block)
@@ -177,7 +175,7 @@ def model_to_dict(model: Model) -> dict:
     out["expectations"] = model.expectations
     if model.parameters:
         out["parameters"] = {k: parameter_to_dict(v) for k, v in model.parameters.items()}
-    out["blocks"] = {(f"{k}[{b.over[0]} in {b.over[1]}]" if b.over else k): block_to_dict(b) for k, b in model.blocks.items()}
+    out["blocks"] = {block_key(k, b): block_to_dict(b) for k, b in model.blocks.items()}
     if model.data:
         out["data"] = {k: data_link_to_dict(v) for k, v in model.data.items()}
     if model.restrictions:

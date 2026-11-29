@@ -229,9 +229,11 @@ Accepted when: both published models are reproduced and the step from one to the
   model at the same long-run values.
 - Done 2026-11-29: the base model (RSH) written by hand as blocks from its paper (decision 70), its long run computed from the
   shares the paper says it matched (decision 68), checked against its Table 2. Decided: each reproduced paper also has a mutatis
-  version using only general mechanisms (decision 67); calibration blocks renamed long-run blocks (decision 69). Still to do: the
-  edits from RSH to the three-sector model and on to the housing model (decision 63), priors on behaviour, caching of compiled
-  models, the base model's data and estimation at this size (parked item 3).
+  version using only general mechanisms (decision 67); calibration blocks renamed long-run blocks (decision 69); the base model
+  plus two edit lists (the housing paper's revisions, then housing) gives the housing model file exactly (decision 71). The three-sector
+  model agrees in shape, not exactly, with the responses stored for it (decision 71). Still to do: priors on behaviour, caching of
+  compiled models, the base model's data, and estimation at this size (parked item 3; at the housing model's mode one likelihood
+  takes 0.15 s and its gradient 0.55 s on this machine's 8 CPUs).
 - Found while starting on the calibration (`docs/design/stage4-gate.md`, Section 6.3): the housing model's steady-state system
   has no exact solution. Its 38 equations have 37 effective unknowns, and the authors' stored values are their solver's
   least-squares compromise, which misses the housing sector's conditions by large relative amounts. Solving it exactly needs a

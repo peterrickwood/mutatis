@@ -753,3 +753,37 @@ transcription of the same steady state); and total hours and foreign demand only
 1e-12 points, and no coefficient of the solved model, to 1e-11). Found: from foreign demand of 1.0 instead of 2.5 the long-run
 search does not converge from the model's starting values, though from 2.0 to 2.6 it does: Newton's method is local
 (decision 65's known limit).
+
+**71. The step from the base model to the housing model is two lists of edits (`demos/gibbs_hambur_nodari2018/edits/`), and
+applying them to the base model gives the housing model file exactly.** `revisions.yaml` (137 edits) turns the base model into
+the three-sector model the housing paper compared itself with, grouped by theme as `stage4-gate.md` (Section 5.1) found them:
+sticky wages with a labour-supply shock, persistent productivity growth, weighted hours, prices indexed sector by sector, the
+foreign block (fixed at the authors' first-stage means), the policy rule, interest parity and the current account, the housing
+paper's own long run (the discount factor from the cash rate, hours and value-added shares as targets, exports' share, sector
+depreciation, mining's tiny own input in place of land), its priors, and its measurement errors. That model's code is not public;
+here it is the housing model's code without its housing sector, with the non-traded sector's targets including housing's (0.64
+of value added, 0.67944 of hours) and its own starting values for the long-run search (from the housing model's it does not
+converge). `housing.yaml` (36 edits) adds housing: it extends the two sector lists, gives housing's entries in the vectors and
+splits the targets, replaces three housing instances (rent and utility, its investment shock twice), unties two parameters,
+adds the housing long-run block, its shocks and its four series. Checked (slow tier, `tests/test_stage4_gibbs_hambur_nodari2018.py`):
+the result equals the housing model file (`diff` empty and the models equal; only the name is set back, since edits change a
+model, not its name); the three-sector model passes the checks, and at the housing model's posterior mode without housing's own
+parameters its long run is found and it has one stable solution. Changed for it: (a) `add_block` takes a template block, named
+as in a model file (`"wages[j in production]"`), and writes it back the same way (before, it took the brackets as part of the
+name, and writing out an added template lost the set it runs over); one parser for those names, `mutatis.spec.model.parse_block_key`,
+serves the model reader and the edit; (b) the housing model's long run puts its two housing-only conditions (the investment
+share, which sets the housing weight Ah, and the housing stock's value) in a block of their own, `housing_ss`, so the housing step
+adds it whole (results unchanged, to the printed digits). The housing model file and the edit lists both hold the new blocks'
+text: the test makes them agree. Alternative: build the housing model file from the base model and the edits, with no file of
+its own (rejected: the file is what is checked against Dynare, and stays readable on its own).
+Checked approximately, in scratch (decision 63's check of the middle model): the housing archive stores the authors' three-sector
+model's responses of 6 variables (GDP, its growth, CPI inflation, the cash rate, the real exchange rate, foreign assets) to all 21
+of its shocks over 40 quarters (`Bayesian IRFs/bayes_irfs_three_sector.mat`, at a parameter point the file does not record); its
+21 shocks are this three-sector model's 21. At the housing model's mode the shapes mostly agree (correlations mostly above 0.9,
+signs mostly the same) and the sizes differ, as expected from different estimates. Fitting all 44 estimated parameters to the
+5,040 stored numbers did not reproduce them: the best fit found leaves a root-mean-square misfit of up to half of a series' peak
+(largest for the foreign shocks, and for the real exchange rate and foreign assets), spread over every shock, so no single
+equation stands out. Freeing the non-traded sector's technology, depreciation and targets as well did not move the fit (each such
+step failed, probably in the long-run search). So the three-sector model is the housing paper's in structure as far as can be
+judged, but it is not reproduced exactly, and why is not known: the assumed long-run settings of an unpublished model, a fit stuck
+away from the best, or a structural difference are all possible.

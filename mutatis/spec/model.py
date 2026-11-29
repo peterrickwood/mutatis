@@ -9,6 +9,7 @@ by their bare names. From outside, a parameter is named by a target: `household.
 link's) or `beta` (the model's).
 """
 
+import re
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -158,6 +159,20 @@ class Model:
         if owner in self.blocks:
             return replace(self, blocks={**self.blocks, owner: replace(self.blocks[owner], parameters=parameters)})
         return replace(self, data={**self.data, owner: replace(self.data[owner], parameters=parameters)})
+
+
+_TEMPLATE_KEY = re.compile(r"^\s*([A-Za-z_]\w*)\s*\[\s*([A-Za-z_]\w*)\s+in\s+([A-Za-z_]\w*)\s*\]\s*$")
+
+
+def parse_block_key(key: str) -> tuple[str, tuple[str, str] | None]:
+    """A block's name as written in a file or an edit: 'name', or 'name[j in set]' for a template block, as (name, over)."""
+    template = _TEMPLATE_KEY.match(str(key))
+    return (template.group(1), (template.group(2), template.group(3))) if template else (str(key), None)
+
+
+def block_key(name: str, block: "Block") -> str:
+    """The way back: how a block's name is written, 'name[j in set]' for a template block."""
+    return f"{name}[{block.over[0]} in {block.over[1]}]" if block.over else name
 
 
 def split_target(target: str) -> tuple[str | None, str]:

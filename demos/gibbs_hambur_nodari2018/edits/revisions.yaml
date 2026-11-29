@@ -1,0 +1,354 @@
+# From the base model (Rees, Smith and Hall 2015, demos/rees_smith_hall2015/model.yaml) to the three-sector model the housing
+# paper compared itself with: "a modified version of RSH that includes our sticky wage specification, inflation indexation,
+# and the same foreign sector as we consider in this paper" (Gibbs, Hambur and Nodari 2018, Section 4). That model's code is
+# not public. Here it is the housing model's own code without its housing sector (decision 63; docs/design/stage4-gate.md,
+# Section 5.1, lists the revisions), so the non-traded sector's long-run targets include housing's: its share of value added
+# is 0.64 and of hours 0.603 + 0.07644. Applying housing.yaml next gives the housing model.
+
+# --- Sticky wages (Burgess and others 2013), replacing flexible wages (A2) ---------------------------------------------------
+- remove_block: {name: wages}
+- add_block:
+    name: "wages[j in production]"
+    block:
+      inputs: [lambda, xi_h, labour, "h[j]", infl, mu]
+      outputs: ["pi_w[j]", "w[j]", "wg[j]", "ws[j]"]
+      shocks:
+        "eps_ws[production]": "normal(0, sd_ws)"
+      equations:
+        - "pi_w[j] = ws[j] + chi_w[j] / (1 + beta * chi_w[j]) * pi_w[j](-1) + beta / (1 + beta * chi_w[j]) * E(pi_w[j](+1)) - slope_pi_w[j] / 100 * (w[j] - wg[j])"
+        - "pi_w[j] = w[j] - w[j](-1) + infl + mu"
+        - "wg[j] = -(lambda - xi_h - (eta - sigma) * labour - sigma * h[j])"
+        - "ws[j] = rho_ws[j] * ws[j](-1) + eps_ws[j] / 100"
+- add_parameter: {target: slope_pi_w, parameter: {prior: "gamma(mean=50.0, sd=30.0)", shape: [production]}}
+- add_parameter: {target: chi_w, parameter: {prior: "beta(mean=0.3, sd=0.15)", shape: [production]}}
+- add_parameter: {target: rho_ws, parameter: {fixed: [0.0, 0.0, 0.0], shape: [production]}}
+- add_parameter: {target: sd_ws, parameter: {prior: "gamma(mean=0.15, sd=0.1)", shape: [production]}}
+- add_parameter: {target: rho_xi_h, parameter: {prior: "beta(mean=0.5, sd=0.2)"}}
+- add_parameter: {target: sd_xi_h, parameter: {prior: "gamma(mean=1.0, sd=0.8)"}}
+- add_data: {series: pi_w_n_obs, link: {observes: "100 * pi_w[n]", error: "normal(0, 0.053)"}}
+- add_data: {series: pi_w_m_obs, link: {observes: "100 * pi_w[m]", error: "normal(0, 0.057)"}}
+- add_data: {series: pi_w_z_obs, link: {observes: "100 * pi_w[z]", error: "normal(0, 0.125)"}}
+
+# --- Economy-wide shocks: a labour-supply shock (with sticky wages), and productivity growth persistent instead of white noise (A36)
+- remove_block: {name: shocks}
+- add_block:
+    name: shocks
+    block:
+      outputs: [mu, upsilon, psi_tilde, xi_c, xi_h]
+      shocks:
+        eps_mu: "normal(0, sd_mu)"
+        eps_upsilon: "normal(0, sd_upsilon)"
+        eps_psi: "normal(0, sd_psi)"
+        eps_xi_c: "normal(0, sd_xi_c)"
+        eps_xi_h: "normal(0, sd_xi_h)"
+      equations:
+        - "mu = rho_mu * mu(-1) + eps_mu / 100"
+        - "upsilon = rho_upsilon * upsilon(-1) + eps_upsilon / 100"
+        - "psi_tilde = rho_psi * psi_tilde(-1) + eps_psi / 100"
+        - "xi_c = rho_xi_c * xi_c(-1) + eps_xi_c / 100"
+        - "xi_h = rho_xi_h * xi_h(-1) + eps_xi_h / 100"
+- add_parameter: {target: rho_mu, parameter: {fixed: 0.3332}}
+- set_prior: {target: sd_mu, fixed: 0.1264}
+
+# --- Hours: each sector's hours weighted, the weights set so that each sector works its share of hours (A8) ------------------
+- remove_block: {name: hours}
+- add_block:
+    name: hours
+    block:
+      inputs: ["h[production]"]
+      outputs: [labour, total_hours]
+      equations:
+        - "labour_ss^(1 + sigma) * labour = sum(j in production: xi_l[j] * h_ss[j]^(1 + sigma) * h[j])"
+        - "total_hours = sum(j in production: h[j] * h_ss[j] / total_hours_ss)"
+- add_data: {series: hours_growth, link: {observes: "100 * (total_hours - total_hours(-1))", error: "normal(0, 0.211)"}}
+
+# --- Prices indexed to last quarter's inflation, one parameter per sector instead of one in all (A9, A13, the export price) ----
+# The cost-push shocks become first-order processes, with persistence fixed at zero (no effect).
+- remove_block: {name: pricing}
+- add_block:
+    name: "pricing[j in priced]"
+    block:
+      inputs: ["w[j]", "rk[j]", "p[production]", "tfp[j]"]
+      outputs: ["infl_p[j]", "mc[j]", "e_infl[j]"]
+      parameters:
+        slope_pi: {prior: "gamma(mean=8.0, sd=2.0)", separate: {m: {prior: "gamma(mean=10.0, sd=2.5)"}}}
+      shocks:
+        "eps_e[priced]": "normal(0, sd_e)"
+      equations:
+        - "infl_p[j] = slope_pi / 100 * mc[j] + beta * E(infl_p[j](+1)) / (1 + chi[j] * beta) + chi[j] / (1 + chi[j] * beta) * infl_p[j](-1) + e_infl[j]"
+        - "mc[j] = alpha_h[j] * w[j] + alpha_k[j] * rk[j] + alpha_z[j] * p[z] - p[j] - tfp[j]"
+        - "e_infl[j] = rho_infl[j] * e_infl[j](-1) + eps_e[j] / 100"
+- remove_block: {name: imports}
+- add_block:
+    name: imports
+    block:
+      inputs: [q, infl, dfd]
+      outputs: [infl_f, mc_f, p_f, y_f, e_infl_f]
+      shocks:
+        eps_e_f: "normal(0, sd_e_f)"
+      equations:
+        - "infl_f = slope_pi_f / 100 * mc_f + beta * E(infl_f(+1)) / (1 + chi_f * beta) + chi_f / (1 + chi_f * beta) * infl_f(-1) + e_infl_f"
+        - "mc_f = q - p_f"
+        - "p_f = p_f(-1) + infl_f - infl"
+        - "y_f = -zeta * p_f + dfd"
+        - "e_infl_f = rho_infl_f * e_infl_f(-1) + eps_e_f / 100"
+- remove_block: {name: exports}
+- add_block:
+    name: exports
+    block:
+      inputs: ["mc[priced]", "p[production]", S_on_S_lag, infl, q, y_star, dfd]
+      outputs: [infl_m_star, p_m_star, e_m_star, y_d_m, y_x_m]
+      shocks:
+        eps_e_m_star: "normal(0, sd_e_m_star)"
+      equations:
+        - "infl_m_star = beta * E(infl_m_star(+1)) / (1 + chi_m_star * beta) + chi_m_star / (1 + chi_m_star * beta) * infl_m_star(-1) + slope_pi_m_star / 100 * (mc[m] + p[m] - p_m_star) + e_m_star"
+        - "p_m_star = p_m_star(-1) + infl_m_star + S_on_S_lag - infl"
+        - "e_m_star = rho_infl_m_star * e_m_star(-1) + eps_e_m_star / 100"
+        - "y_d_m = -zeta * p[m] + dfd"
+        - "y_x_m = -zetastar * (p_m_star - q) + y_star"
+- remove_parameter: {target: chi}
+- add_parameter: {target: chi, parameter: {prior: "beta(mean=0.3, sd=0.15)", shape: [priced]}}
+- add_parameter: {target: rho_infl, parameter: {fixed: [0.0, 0.0], shape: [priced]}}
+- add_parameter: {target: chi_f, parameter: {prior: "beta(mean=0.3, sd=0.15)"}}
+- add_parameter: {target: rho_infl_f, parameter: {fixed: 0.0}}
+- add_parameter: {target: chi_m_star, parameter: {prior: "beta(mean=0.3, sd=0.15)"}}
+- add_parameter: {target: rho_infl_m_star, parameter: {fixed: 0.0}}
+- set_prior: {target: slope_pi_f, prior: "gamma(mean=10.0, sd=2.5)"}
+- set_prior: {target: slope_pi_m_star, prior: "gamma(mean=10.0, sd=2.5)"}
+- add_data: {series: infl_m_obs, link: {observes: "100 * infl_p[m]", error: "normal(0, 0.192)"}}
+
+# --- The foreign economy: a household with habit, prices indexed, a rule without the output level (A33 to A35, A43) -------------
+# Estimated separately by the authors; their posterior means are fixed here.
+- remove_block: {name: world}
+- add_block:
+    name: world
+    block:
+      inputs: [mu]
+      outputs: [lambda_star, xi_y_star, r_star, infl_star, e_infl_star, y_star, p_star_z]
+      shocks:
+        eps_y_star: "normal(0, sd_y_star)"
+        eps_infl_star: "normal(0, sd_infl_star)"
+        eps_r_star: "normal(0, sd_r_star)"
+        eps_p_star_z: "normal(0, sd_p_star_z)"
+      equations:
+        - "(mubar - hab_star) * (mubar - beta * hab_star) * lambda_star = (mubar - hab_star) * (mubar * xi_y_star - hab_star * beta * E(xi_y_star(+1))) - (mubar^2 + beta * hab_star^2) * y_star + mubar * hab_star * (y_star(-1) + beta * E(y_star(+1)) - mu + beta * E(mu(+1)))"
+        - "xi_y_star = rho_xi_star * xi_y_star(-1) + eps_y_star / 100"
+        - "-r_star = E(lambda_star(+1)) - E(infl_star(+1)) - lambda_star - E(mu(+1))"
+        - "infl_star = beta * E(infl_star(+1)) / (1 + chi_star * beta) + chi_star / (1 + chi_star * beta) * infl_star(-1) + kappa_star / 100 * y_star / (1 + chi_star * beta) + e_infl_star"
+        - "e_infl_star = rho_e_star * e_infl_star(-1) + eps_infl_star / 100"
+        - "r_star = rho_r_star * r_star(-1) + (1 - rho_r_star) * (rho_pi_star * infl_star + rho_deltay_star * (y_star - y_star(-1))) + eps_r_star / 100"
+        - "p_star_z = rho_p_star_z * p_star_z(-1) + eps_p_star_z / 100 + rho_z_y * eps_y_star / 100 + rho_z_pi * eps_infl_star / 100 + rho_z_r * eps_r_star / 100"
+- add_parameter: {target: hab_star, parameter: {fixed: 0.8043}}
+- add_parameter: {target: chi_star, parameter: {fixed: 0.2725}}
+- set_prior: {target: kappa_star, fixed: 1.5174}
+- set_prior: {target: rho_xi_star, fixed: 0.9371}
+- set_prior: {target: rho_e_star, fixed: 0.5324}
+- set_prior: {target: rho_r_star, fixed: 0.8179}
+- set_prior: {target: rho_pi_star, fixed: 1.4088}
+- remove_parameter: {target: rho_y_star}
+- set_prior: {target: rho_deltay_star, fixed: 0.2275}
+- set_prior: {target: rho_p_star_z, fixed: 0.94}
+- set_prior: {target: rho_z_y, fixed: 0.1195}
+- add_parameter: {target: rho_z_pi, parameter: {fixed: 0.0}}
+- add_parameter: {target: rho_z_r, parameter: {fixed: 0.0}}
+- set_prior: {target: sd_y_star, fixed: 0.9965}
+- set_prior: {target: sd_r_star, fixed: 0.0827}
+- set_prior: {target: sd_infl_star, fixed: 0.0638}
+- set_prior: {target: sd_p_star_z, fixed: 6.3080}
+- set_prior: {target: pibar_star, fixed: 1.005}
+
+# --- Monetary policy: no output level; inflation and output growth over two quarters (A32) ------------------------------------
+- replace_equation: {block: monetary_policy, index: 0, equation: "r = rho_r * r(-1) + (1 - rho_r) * (rho_pi / 2 * (infl + infl(-1)) + rho_deltay / 2 * (gdp - gdp(-2)) + rho_q * (q - q(-1))) + eps_r / 100"}
+- remove_parameter: {target: rho_y}
+- set_prior: {target: rho_r, prior: "beta(mean=0.9, sd=0.025)"}
+- set_prior: {target: rho_pi, prior: "normal(1.5, 0.1)"}
+- set_prior: {target: rho_deltay, prior: "normal(0.2, 0.025)"}
+- set_prior: {target: sd_r, prior: "gamma(mean=0.15, sd=0.1)"}
+
+# --- The external sector: interest parity with a lagged response (phitilde), and the current account in ratios to real GDP (A26, A27)
+- replace_block:
+    target: external
+    block:
+      inputs: ["p[production]", z_x, gdp, p_m_star, y_x_m, q, y_f, r, r_star, psi_tilde, infl, infl_star]
+      outputs: [b_star, psi, S_on_S_lag, q]
+      equations:
+        - "b_star / (psi_ss * mubar * pibar_star / beta) = b_star(-1) / (pibar_star * mubar) + p_z_ss * z_x_ss / y_nva_ss * (p[z] + z_x - gdp) + p_ss[m] * y_x_m_ss / y_nva_ss * (p_m_star + y_x_m - gdp) - q_ss * y_f_ss / y_nva_ss * (q + y_f - gdp)"
+        - "r - r_star - psi = (1 - phitilde) * E(S_on_S_lag(+1)) - phitilde * S_on_S_lag"
+        - "psi = -chi_b * b_star - psi_tilde"
+        - "q - q(-1) + infl - infl_star = S_on_S_lag"
+- add_parameter: {target: phitilde, parameter: {prior: "beta(mean=0.5, sd=0.15)"}}
+- add_parameter: {target: psi_ss, parameter: {fixed: 1.0}}
+- set_prior: {target: chi_b, fixed: 0.0001}
+
+# --- The long run: the housing paper's own calibration ------------------------------------------------------------------------
+# The discount factor from a cash rate of 6%; each sector's hours and value added at their shares, with labour weights and demand
+# weights computed to match; exports 19.6% of GDP, with foreign demand computed and the world resource price fixed at one;
+# sector-specific depreciation; a tiny own input of resources in mining (1e-5), whose land is then implicit.
+- add_block:
+    name: discounting
+    block:
+      long_run: true
+      outputs: [beta]
+      steady_state: {beta: "1.0"}
+      equations:
+        - "beta * (1 + cash_rate)^(1/4) = mubar * pibar"
+- remove_parameter: {target: beta}
+- add_parameter: {target: cash_rate, parameter: {fixed: 0.06}}
+- replace_block:
+    target: rental_rate_ss
+    block:
+      long_run: true
+      inputs: [beta]
+      outputs: ["rk_ss[j]"]
+      steady_state: {rk_ss: "start_rk_ss[j]"}
+      equations:
+        - "rk_ss[j] = mubar / beta - (1 - delta[j])"
+- remove_block: {name: labour_supply_ss}
+- add_block:
+    name: "labour_supply_ss[j in production]"
+    block:
+      long_run: true
+      inputs: ["w_ss[j]", lambda_ss, labour_ss, "h_ss[j]"]
+      outputs: ["xi_l[j]"]
+      steady_state: {xi_l: "start_xi_l[j]"}
+      equations:
+        - "w_ss[j] * lambda_ss = Al * labour_ss^(eta - sigma) * h_ss[j]^sigma * xi_l[j]"
+- remove_block: {name: labour_bundle_ss}
+- add_block:
+    name: labour_bundle_ss
+    block:
+      long_run: true
+      inputs: ["xi_l[production]", "h_ss[production]"]
+      outputs: [labour_ss, total_hours_ss]
+      steady_state: {labour_ss: "0.447", total_hours_ss: "0.333"}
+      equations:
+        - "labour_ss^(1 + sigma) = sum(j in production: xi_l[j] * h_ss[j]^(1 + sigma))"
+        - "total_hours_ss = sum(j in production: h_ss[j])"
+- add_block:
+    name: "hours_ss[j in production]"
+    block:
+      long_run: true
+      inputs: [total_hours_ss]
+      outputs: ["h_ss[j]"]
+      steady_state: {h_ss: "start_h_ss[j]"}
+      equations:
+        - "h_ss[j] = hours_share[j] * total_hours_ss"
+      overrides:
+        z:
+          long_run: true
+          inputs: [total_hours_ss]
+          outputs: ["h_ss[z]"]
+          steady_state: {h_ss: "start_h_ss[j]"}
+          equations:
+            - "total_hours_ss = hours_worked"
+- restore_instance: {target: "production_ss[z]"}
+- remove_block: {name: demand_share_ss}
+- add_block:
+    name: "demand_share_ss[j in priced]"
+    block:
+      long_run: true
+      inputs: [q_ss, "z_ss[production]", y_nva_ss, "p_ss[production]", dfd_ss]
+      outputs: ["omega[j]"]
+      steady_state: {omega: "start_omega[j]"}
+      equations:
+        - "omega[j] = (value_added_share[j] + q_ss * p_star_z_ss * z_ss[j] / y_nva_ss) * p_ss[j]^zeta / (dfd_ss * p_ss[j] / y_nva_ss)"
+      overrides:
+        m:
+          long_run: true
+          inputs: [q_ss, "z_ss[production]", y_nva_ss, "p_ss[production]", dfd_ss, y_x_m_ss]
+          outputs: ["omega[m]"]
+          steady_state: {omega: "start_omega[j]"}
+          equations:
+            - "omega[m] = (value_added_share[m] + q_ss * p_star_z_ss * z_ss[m] / y_nva_ss - y_x_m_ss * p_ss[m] / y_nva_ss) * p_ss[m]^zeta / (dfd_ss * p_ss[m] / y_nva_ss)"
+- remove_block: {name: aggregates_ss}
+- add_block:
+    name: aggregates_ss
+    block:
+      long_run: true
+      inputs: ["omega[priced]", "p_ss[production]", "y_ss[production]", "z_ss[production]", "y_va_ss[production]", "inve_ss[production]", beta]
+      outputs: [q_ss, omega_f, p_f_ss, z_x_ss, c_ss, investment_ss, lambda_ss, y_nva_ss, gdp_ss, omega_m_star, g_ss, dfd_ss,
+                y_d_m_ss, y_x_m_ss, y_f_ss, p_z_ss]
+      steady_state: {q_ss: "0.394", omega_f: "0.247", p_f_ss: "0.394", z_x_ss: "0.534", c_ss: "1.61", investment_ss: "0.646", lambda_ss: "0.623",
+                     y_nva_ss: "2.88", gdp_ss: "2.88", omega_m_star: "0.654", g_ss: "0.649", dfd_ss: "2.9", y_d_m_ss: "0.191",
+                     y_x_m_ss: "0.183", y_f_ss: "1.51", p_z_ss: "0.394"}
+      equations:
+        - "1 = sum(j in priced: omega[j] * p_ss[j]^(1 - zeta)) + omega_f * q_ss^(1 - zeta)"
+        - "omega_f = 1 - sum(j in priced: omega[j])"
+        - "p_f_ss = q_ss"
+        - "y_ss[z] * (1 - alpha_z[z]) = z_x_ss + sum(j in priced: z_ss[j])"
+        - "c_ss * lambda_ss = mubar / (mubar - b) - beta * b / (mubar - b)"
+        - "investment_ss = sum(j in production: inve_ss[j])"
+        - "dfd_ss = c_ss + investment_ss + g_ss"
+        - "y_nva_ss = sum(j in production: p_ss[j] * y_va_ss[j])"
+        - "gdp_ss = y_nva_ss"
+        - "b_star_bar * beta / (mubar * pibar_star) - b_star_bar / (pibar_star * mubar) - q_ss * p_star_z_ss * z_x_ss / y_nva_ss - p_ss[m] * y_x_m_ss / y_nva_ss + q_ss * y_f_ss / y_nva_ss = 0"
+        - "g_ss = public_demand_share * y_nva_ss"
+        - "(q_ss * p_star_z_ss * z_x_ss + p_ss[m] * y_x_m_ss) / y_nva_ss = export_share"
+        - "y_d_m_ss = omega[m] * p_ss[m]^(-zeta) * dfd_ss"
+        - "y_x_m_ss = omega_m_star * (p_ss[m] / q_ss)^(-zetastar)"
+        - "y_f_ss = omega_f * q_ss^(-zeta) * dfd_ss"
+        - "p_z_ss = q_ss * p_star_z_ss"
+- remove_parameter: {target: non_traded_share}
+- remove_parameter: {target: import_share}
+- remove_parameter: {target: resource_export_share}
+- remove_parameter: {target: omega_m_star}
+- add_parameter: {target: hours_share, parameter: {fixed: [0.67944, 0.2416], shape: [priced]}}
+- add_parameter: {target: value_added_share, parameter: {fixed: [0.64, 0.241], shape: [priced]}}
+- add_parameter: {target: export_share, parameter: {fixed: 0.196}}
+- add_parameter: {target: Al, parameter: {fixed: 4.4177388570388345}}
+- add_parameter: {target: p_star_z_ss, parameter: {fixed: 1.0}}
+- set_prior: {target: alpha_h, fixed: [0.71, 0.62, 0.2]}
+- set_prior: {target: alpha_k, fixed: [0.24, 0.32, 0.2999900000000001]}
+- set_prior: {target: alpha_z, fixed: [0.050000000000000044, 0.06, 1.0e-05]}
+- set_prior: {target: delta, fixed: [0.0047, 0.0075, 0.007]}
+# Where the search for the long run starts: the three-sector model's own values, to three significant figures
+- set_prior: {target: start_rk_ss, fixed: [0.0131, 0.0159, 0.0154]}
+- add_parameter: {target: start_xi_l, parameter: {fixed: [3.15, 8.27, 14.1], shape: [production]}}
+- set_prior: {target: start_h_ss, fixed: [0.226, 0.0805, 0.0263]}
+- set_prior: {target: start_w_ss, fixed: [2.58, 2.4, 1.33]}
+- set_prior: {target: start_k_ss, fixed: [15.1, 6.32, 3.44]}
+- set_prior: {target: start_z_ss, fixed: [0.162, 0.0739, 6.94e-06]}
+- set_prior: {target: start_p_ss, fixed: [1.62, 1.16, 0.253]}
+- set_prior: {target: start_y_ss, fixed: [0.61, 0.323, 0.694]}
+- set_prior: {target: start_y_va_ss, fixed: [0.584, 0.307, 0.694]}
+- set_prior: {target: start_inve_ss, fixed: [0.191, 0.0972, 0.0513]}
+- set_prior: {target: start_omega, fixed: [0.6, 0.131]}
+
+# --- Priors and fixed values: the housing paper's ------------------------------------------------------------------------------
+- set_prior: {target: b, prior: "beta(mean=0.5, sd=0.2)"}
+- set_prior: {target: rho_a, prior: "beta(mean=0.5, sd=0.2)"}
+- set_prior: {target: sd_a, prior: "gamma(mean=1.0, sd=0.8)"}
+- set_prior: {target: rho_g, prior: "beta(mean=0.5, sd=0.2)"}
+- set_prior: {target: sd_g, prior: "gamma(mean=1.0, sd=0.8)"}
+- set_prior: {target: rho_xi_c, prior: "beta(mean=0.5, sd=0.2)"}
+- set_prior: {target: sd_xi_c, prior: "gamma(mean=1.0, sd=0.8)"}
+- set_prior: {target: rho_upsilon, prior: "beta(mean=0.5, sd=0.2)"}
+- set_prior: {target: sd_upsilon, prior: "gamma(mean=2.0, sd=1.5)"}
+- set_prior: {target: rho_psi, prior: "beta(mean=0.5, sd=0.075)"}
+- set_prior: {target: investment_supply.phik, fixed: 20.0}
+
+# --- Data: measurement errors on most series (the housing paper's sizes); the exchange rate as the trade-weighted index ---------
+- remove_data: {series: s_growth}
+- add_data: {series: ntwi_growth, link: {observes: "-100 * S_on_S_lag"}}
+- remove_data: {series: c_growth}
+- add_data: {series: c_growth, link: {observes: "100 * (c - c(-1) + mu)", error: "normal(0, 0.169)"}}
+- remove_data: {series: inve_growth}
+- add_data: {series: inve_growth, link: {observes: "100 * (investment - investment(-1) + mu)", error: "normal(0, 1.186)"}}
+- remove_data: {series: g_growth}
+- add_data: {series: g_growth, link: {observes: "100 * (g - g(-1) + mu)", error: "normal(0, 0.506)"}}
+- remove_data: {series: r_star_obs}
+- add_data: {series: r_star_obs, link: {observes: "400 * r_star", error: "normal(0, 0.49)"}}
+- remove_data: {series: p_star_z_growth}
+- add_data: {series: p_star_z_growth, link: {observes: "100 * (p_star_z - p_star_z(-1))", error: "normal(0, 2.156)"}}
+- remove_data: {series: infl_n_obs}
+- add_data: {series: infl_n_obs, link: {observes: "100 * infl_p[n]", error: "normal(0, 0.097)"}}
+- remove_data: {series: y_va_z_growth}
+- add_data: {series: y_va_z_growth, link: {observes: "100 * (y_va[z] - y_va[z](-1) + mu)", error: "normal(0, 0.749)"}}
+- remove_data: {series: y_va_n_growth}
+- add_data: {series: y_va_n_growth, link: {observes: "100 * (y_va[n] - y_va[n](-1) + mu)", error: "normal(0, 0.176)"}}
+- remove_data: {series: y_va_m_growth}
+- add_data: {series: y_va_m_growth, link: {observes: "100 * (y_va[m] - y_va[m](-1) + mu)", error: "normal(0, 0.354)"}}
+- remove_data: {series: z_x_growth}
+- add_data: {series: z_x_growth, link: {observes: "100 * (z_x - z_x(-1) + mu)", error: "normal(0, 1.351)"}}
+- remove_data: {series: y_m_x_growth}
+- add_data: {series: y_m_x_growth, link: {observes: "100 * (y_x_m - y_x_m(-1) + mu)", error: "normal(0, 1.081)"}}

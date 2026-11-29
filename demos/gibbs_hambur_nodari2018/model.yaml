@@ -297,13 +297,12 @@ blocks:
 
   aggregates_ss:
     long_run: true
-    inputs: ["omega[priced]", "p_ss[production]", "y_ss[production]", "z_ss[production]", "y_va_ss[production]", "inve_ss[production]",
-             "k_ss[production]", beta]
-    outputs: [q_ss, omega_f, p_f_ss, z_x_ss, c_ss, investment_ss, lambda_ss, y_nva_ss, gdp_ss, omega_m_star, g_ss, dfd_ss, Ah,
-              y_d_m_ss, y_x_m_ss, y_f_ss, k_h_ss, p_z_ss]
+    inputs: ["omega[priced]", "p_ss[production]", "y_ss[production]", "z_ss[production]", "y_va_ss[production]", "inve_ss[production]", beta]
+    outputs: [q_ss, omega_f, p_f_ss, z_x_ss, c_ss, investment_ss, lambda_ss, y_nva_ss, gdp_ss, omega_m_star, g_ss, dfd_ss,
+              y_d_m_ss, y_x_m_ss, y_f_ss, p_z_ss]
     steady_state: {q_ss: "0.394", omega_f: "0.247", p_f_ss: "0.394", z_x_ss: "0.534", c_ss: "1.61", investment_ss: "0.646", lambda_ss: "0.623",
-                   y_nva_ss: "2.88", gdp_ss: "2.88", omega_m_star: "0.654", g_ss: "0.649", dfd_ss: "2.9", Ah: "0.3", y_d_m_ss: "0.191",
-                   y_x_m_ss: "0.183", y_f_ss: "1.51", k_h_ss: "17.5", p_z_ss: "0.394"}
+                   y_nva_ss: "2.88", gdp_ss: "2.88", omega_m_star: "0.654", g_ss: "0.649", dfd_ss: "2.9", y_d_m_ss: "0.191",
+                   y_x_m_ss: "0.183", y_f_ss: "1.51", p_z_ss: "0.394"}
     equations:
       - "1 = sum(j in priced: omega[j] * p_ss[j]^(1 - zeta)) + omega_f * q_ss^(1 - zeta)"
       - "omega_f = 1 - sum(j in priced: omega[j])"
@@ -317,12 +316,20 @@ blocks:
       - "b_star_bar * beta / (mubar * pibar_star) - b_star_bar / (pibar_star * mubar) - q_ss * p_star_z_ss * z_x_ss / y_nva_ss - p_ss[m] * y_x_m_ss / y_nva_ss + q_ss * y_f_ss / y_nva_ss = 0"
       - "g_ss = public_demand_share * y_nva_ss"
       - "(q_ss * p_star_z_ss * z_x_ss + p_ss[m] * y_x_m_ss) / y_nva_ss = export_share"
-      - "sum(j in production: k_ss[j] * (mubar - 1 + delta[n])) / mubar / y_nva_ss = investment_share"   # as the authors wrote it: delta[n] for every sector
       - "y_d_m_ss = omega[m] * p_ss[m]^(-zeta) * dfd_ss"
       - "y_x_m_ss = omega_m_star * (p_ss[m] / q_ss)^(-zetastar)"
       - "y_f_ss = omega_f * q_ss^(-zeta) * dfd_ss"
-      - "k_h_ss = k_ss[h]"
       - "p_z_ss = q_ss * p_star_z_ss"
+
+  housing_ss:   # the weight of housing in utility, Ah, is set so that investment is its share of GDP: with the other sectors'
+                # capital set by their technology and targets, that sets the housing stock
+    long_run: true
+    inputs: ["k_ss[production]", y_nva_ss]
+    outputs: [Ah, k_h_ss]
+    steady_state: {Ah: "0.3", k_h_ss: "17.5"}
+    equations:
+      - "sum(j in production: k_ss[j] * (mubar - 1 + delta[n])) / mubar / y_nva_ss = investment_share"   # as the authors wrote it: delta[n] for every sector
+      - "k_h_ss = k_ss[h]"
 
   # --- Households: marginal utility, saving, and the labour bundle ---------------------------------------------------------
   households:

@@ -15,7 +15,7 @@ from dataclasses import asdict, dataclass, fields, replace
 from typing import Any, ClassVar
 
 from mutatis.spec.expr import parse_expression
-from mutatis.spec.model import Block, DataLink, Model, Parameter, Restriction, port, split_target
+from mutatis.spec.model import Block, DataLink, Model, Parameter, Restriction, block_key, parse_block_key, port, split_target
 from mutatis.spec.numbers import numbers_in
 
 
@@ -266,9 +266,24 @@ class ReplaceEquation(Edit):
 
 @dataclass(frozen=True)
 class AddBlock(Edit):
+    """Add a block. A template block is named as in a model file, 'name[j in set]' (or given a block whose `over` is set)."""
+
     op: ClassVar[str] = "add_block"
     name: str
     block: Block
+
+    def __post_init__(self):
+        name, over = parse_block_key(self.name)
+        if over is not None:
+            if self.block.over not in (None, over):
+                raise EditError(f"add_block: {self.name!r} runs over {over}, but its block over {self.block.over}")
+            object.__setattr__(self, "name", name)
+            object.__setattr__(self, "block", replace(self.block, over=over))
+
+    def to_dict(self) -> dict:
+        out = super().to_dict()
+        out[self.op]["name"] = block_key(self.name, self.block)
+        return out
 
     def apply(self, model):
         if self.name in model.blocks:

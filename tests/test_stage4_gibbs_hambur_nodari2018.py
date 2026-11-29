@@ -12,12 +12,17 @@ Run: .venv/bin/python -m pytest -m slow -s tests/test_stage4_gibbs_hambur_nodari
 - The mutatis version (the model file as it stands: its long run solved at every draw, exactly, with the housing-utility weight
   solved for): its log-likelihood at the mode equals the imported model's with the same steady-state values put in its place, so
   two independent transcriptions of the dynamics agree away from the authors' numbers too.
+- The step from the base model (demos/rees_smith_hall2015/model.yaml) is two lists of edits (decision 71): the housing paper's
+  revisions (edits/revisions.yaml), giving the three-sector model it compared itself with, then housing (edits/housing.yaml).
+  Applied to the base model they give the housing model file exactly; the three-sector model in between passes the checks and,
+  at the authors' posterior mode (housing's own parameters left out), its long run is solved and it has one stable solution.
 """
 
 import csv
 import os
 import shutil
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 
 import jax.numpy as jnp
@@ -26,14 +31,20 @@ import pytest
 import yaml
 
 from mutatis.measure.manifest import fetch, load_manifest
+from mutatis.compile.system import compile_model
+from mutatis.numerics.status import Status
+from mutatis.solve.linear import solve_linear
 from mutatis.solve.long_run import complete_parameters
 from mutatis.spec import edits as e
+from mutatis.spec.checks import check
+from mutatis.spec.diff import diff
 from mutatis.spec.model import Parameter
 from mutatis.spec.yaml_io import load_model
 from mutatis.versions.pipeline import prepare
 
 pytestmark = pytest.mark.slow
 DEMO = Path(__file__).resolve().parents[1] / "demos" / "gibbs_hambur_nodari2018"
+BASE = DEMO.parent / "rees_smith_hall2015" / "model.yaml"
 
 
 @pytest.fixture(scope="module")
@@ -196,3 +207,44 @@ def _authors_mode(imported) -> dict:
 
     mode = loadmat(BytesIO(imported[2]), squeeze_me=True)
     return {str(n).strip(): jnp.asarray(float(x)) for n, x in zip(mode["parameter_names"], mode["xparam1"])}
+
+
+# --- From the base model, by edits (decision 71) ----------------------------------------------------------------------------------
+
+def _three_sector():
+    return e.apply_edits(load_model(BASE.read_text()), e.load_edit_file(DEMO / "edits" / "revisions.yaml"))
+
+
+def test_the_base_model_and_two_edit_lists_give_the_housing_model():
+    """No data or Dynare needed. The model's name is the base model's: edits change a model, not what it is called."""
+    three_sector = _three_sector()
+    assert check(three_sector) == []
+    housing = load_model((DEMO / "model.yaml").read_text())
+    result = replace(e.apply_edits(three_sector, e.load_edit_file(DEMO / "edits" / "housing.yaml")), name=housing.name)
+    assert diff(result, housing) == []
+    assert result == housing
+
+
+@pytest.fixture(scope="module")
+def authors_mode():
+    description = yaml.safe_load((DEMO / "dynare.yaml").read_text())
+    with zipfile.ZipFile(fetch(description["source"]["url"], description["source"]["sha256"])) as files:
+        return _mode_in_our_names(files.read("Domestic Sector/multisector_mode.mat"))
+
+
+def test_the_three_sector_model_is_solved_at_the_authors_mode(authors_mode):
+    """Its parameters at the housing model's posterior mode, without housing's own (its instances, its shocks, its element of
+    each vector): the long run, with the non-traded sector's targets including housing's, is found from the three-sector
+    starting values, and the model has one stable solution."""
+    own = {"production": 3, "priced": 2}
+    vectors = {"rho_a": "production", "sd_a": "production", "slope_pi_w": "production", "chi_w": "production", "sd_ws": "production",
+               "chi": "priced", "sd_e": "priced"}
+    values = {k: (v[:own[vectors[k]]] if k in vectors else v) for k, v in authors_mode.items() if "[h]" not in k and not k.startswith("housing_shocks.")}
+    system = compile_model(_three_sector())
+    params = {**system.fixed_parameters(), **values}
+    assert set(system.parameter_shapes()) == set(params) | set(system.long_run.slots)
+    computed, status = complete_parameters(system, params)
+    solved = solve_linear(system, params)
+    print(f"\n   three-sector model: {system.n_variables} variables, {len(system.shock_labels)} shocks; long run: omega {np.round(np.asarray(computed['omega']), 4)}, "
+          f"omega_f {float(computed['omega_f']):.4f}, q_ss {float(computed['q_ss']):.4f}")
+    assert status == Status.OK and solved.status == Status.OK

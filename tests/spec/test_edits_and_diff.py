@@ -37,6 +37,7 @@ SINGLE_EDITS = [
     ("sectors", e.ExtendSet("sectors", ("h",))),
     ("sectors", e.Untie("investment.phi", "m", prior="normal(2, 0.5)")),
     ("sectors", e.ReplaceBlock("investment[m]", Block(inputs=("r",), outputs=("invest[m]",), equations=("invest[m] = -2 * r",)))),
+    ("sectors", e.AddBlock("output[j in sectors]", Block(inputs=("invest[j]",), outputs=("out[j]",), equations=("out[j] = 2 * invest[j]",)))),
 ]
 
 

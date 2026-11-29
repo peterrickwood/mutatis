@@ -1,0 +1,103 @@
+# From the three-sector model (the base model with revisions.yaml applied) to the housing model of Gibbs, Hambur and Nodari
+# (2018), demos/gibbs_hambur_nodari2018/model.yaml. Housing is one more sector in the lists of sectors, so every template over
+# them gains a housing instance and every sum over them a housing term; three of its instances differ (housing gives utility as
+# well as rent, and has its own investment shock), and two of its parameters are its own. The non-traded sector's long-run
+# targets are split with housing: 28% of its value added and 0.07644 of all hours go to housing.
+
+- extend_set: {set: production, add: [h]}
+- extend_set: {set: priced, add: [h]}
+
+# --- Housing's technology, and the targets split ---------------------------------------------------------------------------
+- set_prior: {target: alpha_h, fixed: [0.71, 0.62, 0.2, 0.32]}
+- set_prior: {target: alpha_k, fixed: [0.24, 0.32, 0.2999900000000001, 0.64]}
+- set_prior: {target: alpha_z, fixed: [0.050000000000000044, 0.06, 1.0e-05, 0.039999999999999925]}
+- set_prior: {target: delta, fixed: [0.0047, 0.0075, 0.007, 0.0023]}
+- set_prior: {target: abar, fixed: [1.0, 1.0, 1.0, 1.0]}
+- set_prior: {target: rho_ws, fixed: [0.0, 0.0, 0.0, 0.0]}
+- set_prior: {target: theta, fixed: [6.0, 6.0, 6.0]}
+- set_prior: {target: rho_infl, fixed: [0.0, 0.0, 0.0]}
+- set_prior: {target: hours_share, fixed: [0.603, 0.2416, 0.07644]}
+- set_prior: {target: value_added_share, fixed: [0.4608, 0.241, 0.1792]}
+- add_parameter: {target: investment_share, parameter: {fixed: 0.223}}
+
+# --- Housing gives utility as well as rent: its weight Ah is set so that investment is 22.3% of GDP --------------------------
+- replace_block:
+    target: "rental_rate_ss[h]"
+    block:
+      long_run: true
+      inputs: [beta, Ah, "k_ss[h]", lambda_ss]
+      outputs: ["rk_ss[h]"]
+      steady_state: {rk_ss: "start_rk_ss[j]"}
+      equations:
+        - "rk_ss[h] = mubar * (1 / beta + Ah / (k_ss[h] * lambda_ss)) - (1 - delta[h])"
+- add_block:
+    name: housing_ss
+    block:
+      long_run: true
+      inputs: ["k_ss[production]", y_nva_ss]
+      outputs: [Ah, k_h_ss]
+      steady_state: {Ah: "0.3", k_h_ss: "17.5"}
+      equations:
+        - "sum(j in production: k_ss[j] * (mubar - 1 + delta[n])) / mubar / y_nva_ss = investment_share"
+        - "k_h_ss = k_ss[h]"
+- replace_block:
+    target: "investment_demand[h]"
+    block:
+      inputs: ["lambda_k[h]", lambda, "rk[h]", mu, "k[h]", xi_house]
+      outputs: ["inve[h]"]
+      parameters:
+        bH: {prior: "beta(mean=0.2, sd=0.1)"}
+      equations:
+        - "lambda_k[h] = (k_h_ss * lambda_ss * (bH - mubar)^2 * (mubar * (E(rk[h](+1)) - E(mu(+1))) + E(lambda(+1)) * (mubar - beta * (1 - delta[h])) - (E(rk[h](+1)) - E(lambda_k[h](+1))) * beta * (1 - delta[h])) - mubar^2 * beta * Ah * (k[h] * mubar - E(mu(+1)) * mubar + mubar * E(rk[h](+1)) + E(lambda(+1)) * (mubar - bH) - k[h](-1) * bH + mu * bH + E(mu(+1)) * bH - E(rk[h](+1)) * bH + E(xi_house(+1)) * (bH - mubar))) / (k_h_ss * lambda_ss * mubar * (bH - mubar)^2)"
+
+# --- Housing's own investment adjustment cost, investment shock and price stickiness ------------------------------------------
+- untie: {target: investment_supply.phik, element: h, prior: "normal(3.0, 1.5)"}
+- replace_block:
+    target: "investment_supply[h]"
+    block:
+      inputs: ["inve[h]", mu, lambda, upsilon_h]
+      outputs: ["lambda_k[h]"]
+      equations:
+        - "lambda_k[h] = phik * mubar^2 * ((1 + beta) * inve[h] - inve[h](-1) - beta * E(inve[h](+1)) - beta * E(mu(+1)) + mu) + lambda - upsilon_h"
+- replace_block:
+    target: "capital[h]"
+    block:
+      inputs: ["inve[h]", mu, upsilon_h]
+      outputs: ["k[h]"]
+      equations:
+        - "k[h] = (1 - delta[h]) / mubar * (k[h](-1) - mu) + (mubar - 1 + delta[h]) / mubar * (inve[h] + upsilon_h)"
+- untie: {target: pricing.slope_pi, element: h, prior: "gamma(mean=1.0, sd=0.3)"}
+- add_block:
+    name: housing_shocks
+    block:
+      outputs: [upsilon_h, xi_house]
+      parameters:
+        rho_upsilon_h: {prior: "beta(mean=0.5, sd=0.2)"}
+        sd_upsilon_h: {prior: "gamma(mean=2.0, sd=1.5)"}
+        rho_xi_house: {prior: "beta(mean=0.5, sd=0.2)"}
+        sd_xi_house: {prior: "gamma(mean=1.0, sd=0.8)"}
+      shocks:
+        eps_upsilon_h: "normal(0, sd_upsilon_h)"
+        eps_xi_house: "normal(0, sd_xi_house)"
+      equations:
+        - "upsilon_h = rho_upsilon_h * upsilon_h(-1) + eps_upsilon_h / 100"
+        - "xi_house = rho_xi_house * xi_house(-1) + eps_xi_house / 100"
+
+# --- Housing's data: its wages, prices, value added and investment ------------------------------------------------------------
+- add_data: {series: pi_w_h_obs, link: {observes: "100 * pi_w[h]", error: "normal(0, 0.101)"}}
+- add_data: {series: infl_h_obs, link: {observes: "100 * infl_p[h]", error: "normal(0, 0.116)"}}
+- add_data: {series: y_va_h_growth, link: {observes: "100 * (y_va[h] - y_va[h](-1) + mu)", error: "normal(0, 0.399)"}}
+- add_data: {series: inve_h_growth, link: {observes: "100 * (inve[h] - inve[h](-1) + mu)", error: "normal(0, 1.402)"}}
+
+# --- Where the search for the long run starts: the housing model's own values ----------------------------------------------
+- set_prior: {target: start_rk_ss, fixed: [0.0131, 0.0159, 0.0154, 0.0314]}
+- set_prior: {target: start_xi_l, fixed: [3.09, 9.21, 13.3, 9.18]}
+- set_prior: {target: start_h_ss, fixed: [0.201, 0.0805, 0.0266, 0.0252]}
+- set_prior: {target: start_w_ss, fixed: [3.29, 3.8, 2.52, 10.8]}
+- set_prior: {target: start_k_ss, fixed: [17.1, 10.0, 6.57, 17.5]}
+- set_prior: {target: start_z_ss, fixed: [0.12, 0.076, 8.5e-06, 0.12]}
+- set_prior: {target: start_p_ss, fixed: [2.42, 1.93, 0.394, 0.322]}
+- set_prior: {target: start_y_ss, fixed: [0.568, 0.375, 0.85, 1.76]}
+- set_prior: {target: start_y_va_ss, fixed: [0.55, 0.36, 0.85, 1.61]}
+- set_prior: {target: start_inve_ss, fixed: [0.216, 0.154, 0.0977, 0.179]}
+- set_prior: {target: start_omega, fixed: [0.397, 0.112, 0.245]}
