@@ -1,34 +1,45 @@
 """General MCMC, built from interchangeable parts: a step rule, a tempering ladder, independent replicas, starts, and a
-stopping rule. By default each part is chosen from the problem itself and the hardware (decision 42), with always a ladder
-(decision 43).
+stopping rule. By default each part is chosen from the problem itself and the hardware (decision 42): chains start at the
+peaks a search finds, with the curvature there as their shape (decision 80), and there is a ladder only when the search or
+warm-up finds separate peaks (decision 82).
 
 - **Step rule**: how one chain moves. `nuts` (the No-U-Turn Sampler: gradient-based, chooses its own trajectory length),
   `hmc` (gradient-based, random trajectory length up to `hmc_max_steps`), or `random_walk` (no gradients; `random_walk_steps`
-  Metropolis steps per scan). Each rung tunes its own step size (dual averaging, as in Stan) and its own mass matrix, which
-  stretches the steps to the posterior's shape: a full matrix (scales and correlations) up to `dense_limit` unknowns, one
-  scale per unknown above that.
-- **Starts**: `search` (the default) climbs from prior draws to the nearest peak, many at once: L-BFGS, then Newton steps
-  until the end point is certified a peak (the density falls in every direction there: minus the Hessian is positive
-  definite; and the predicted further rise, half the Newton decrement, is below 1e-8). End points that cannot be certified
-  are not peaks and are left out. Certified peaks are told apart by the posterior density between them: two are separate
-  when it dips by more than 2 log units on the straight line from one to the other. The search goes on until it has made
-  enough starts to find, with 95% probability, any peak reached from at least 1 in 10,000 prior draws (ln 20 / 10^-4,
-  about 30,000 starts) and the last round found no new peak, or until it has used 10% of `max_seconds`. Every result
-  states the limit reached: with N starts, a peak reached from fewer than 1 in N / ln 20 prior draws could have been missed.
-  The certificate needs the full Hessian, so there is no search above 200 unknowns. Chains then start from Pathfinder draws
-  (Zhang, Carpenter, Gelman and Vehtari, JMLR 2022) spread over the peaks found. `pathfinder`: Pathfinder runs from prior
-  draws, no search. `prior`: prior draws.
+  Metropolis steps per scan). Each chain tunes its own step size at each rung (dual averaging, as in Stan). Each rung has a
+  shape (the mass matrix), shared by the chains, which stretches the steps to the posterior's shape: a full matrix (scales
+  and correlations) up to `dense_limit` unknowns, one scale per unknown above that. It is estimated again after each slow
+  warm-up window from the draws of all the chains; a window too short to determine a full matrix adjusts the shape before
+  it instead of replacing it (`_window_shape`, decision 79).
+- **Starts**: `search` (the default) climbs from prior draws to the nearest peak: L-BFGS, then Newton steps until the end
+  point is certified a peak (the density falls in every direction there: minus the Hessian is positive definite; and the
+  predicted further rise, half the Newton decrement, is below 1e-8). End points that cannot be certified are not peaks and
+  are left out. Certified peaks are told apart by the posterior density between them: two are separate when it dips by more
+  than 2 log units on the straight line from one to the other. How long the search goes on follows from what its climbs
+  cost (decision 81): it makes at least 16 climbs from starts where the density is finite, and goes on for as long as it
+  has used less than 1% of `max_seconds`, up to the starts that find, with 95% probability, any peak reached from at least
+  1 in 10,000 prior draws (ln 20 / 10^-4, about 30,000); it always stops at 10% of `max_seconds`. Every result states the
+  limit reached: with N starts, a peak reached from fewer than 1 in N / ln 20 prior draws could have been missed. The
+  certificate needs the full Hessian, so there is no search above 200 unknowns. Each peak's share of the probability is
+  taken from the normal approximation there (its height times its volume). Chains start from draws of the normal
+  approximations at the peaks with at least 1 in 10,000 of the probability, in turn, and the starting shape is the
+  covariance at the peak with the largest share: what the usual practice for these models hands its sampler (the mode and
+  the curvature there). Where no climb ends at a certified peak, and with `pathfinder`, chains start from Pathfinder runs
+  from prior draws (Zhang, Carpenter, Gelman and Vehtari, JMLR 2022), with one scale per unknown from their draws.
+  `prior`: prior draws, unit scales.
 - **Ladder** (parallel tempering): chains at "inverse temperatures" beta from 0 to 1. The chain at beta targets
   reference^(1 - beta) x posterior^beta, so beta = 1 is the posterior and beta = 0 the reference: the prior, or a normal
-  distribution fitted by Pathfinder ("fitted", needed when the prior is improper). The beta = 0 rung draws exactly from the
-  reference. After every scan, neighbouring rungs propose to exchange their states, alternating even and odd pairs (the
-  non-reversible scheme of Syed, Bouchard-Cote, Deligiannidis and Doucet, JRSS B 2022). During warm-up the betas are respaced
-  so that every exchange is rejected about equally often, and with automatic rungs their number is set from the estimated
-  "communication barrier" (the sum of rejection rates along the ladder; about twice it is enough).
-  `rungs="auto"` (the default): always a ladder with an automatic number of rungs. `rungs="decide"`: no ladder unless the
-  data call for one: the search found two or more peaks, or during warm-up the chains settle in separate peaks, or still
-  disagree after 1,000 scans of warm-up; it was the default in the try-out of decision 42, and was confidently wrong on
-  curved peaks, where it ran plain chains. A whole number fixes the rungs; 1 is ordinary MCMC.
+  distribution fitted to the peaks' normal approximations or to Pathfinder's draws ("fitted", needed when the prior is
+  improper). The beta = 0 rung draws exactly from the reference. After every scan, neighbouring rungs propose to exchange
+  their states, alternating even and odd pairs (the non-reversible scheme of Syed, Bouchard-Cote, Deligiannidis and Doucet,
+  JRSS B 2022). During warm-up the betas are respaced so that every exchange is rejected about equally often, and with
+  automatic rungs their number is set from the estimated "communication barrier" (the sum of rejection rates along the
+  ladder; about twice it is enough).
+  `rungs="decide"` (the default): no ladder unless the data call for one: the search found two or more peaks that matter,
+  or during warm-up the chains settle in separate peaks, or still disagree after 1,000 scans of warm-up. Plain chains
+  cannot weigh separate peaks, and on strongly curved peaks they have been confidently wrong (decision 43), which is why
+  `rungs="auto"` (always a ladder, with an automatic number of rungs) was the default before; it costs every scan one
+  trajectory per rung, too much where a gradient is expensive (decision 82). A whole number fixes the rungs; 1 is
+  ordinary MCMC.
 - **Replicas and processes**: independent copies of the whole ladder (or independent chains). `replicas="auto"` chooses from
   the hardware: on a CPU, one replica per usable CPU (at least 4, at most 64), each group of replicas run in its own process
   pinned to its own CPU (`mutatis.numerics.parallel`; in one process, chains do not spread over the cores). With one usable
@@ -39,9 +50,9 @@ stopping rule. By default each part is chosen from the problem itself and the ha
   length, a last window) and ends after a slow window in which the chains agree (R-hat below 1.05) and the ladder's rung
   count has settled. Sampling then runs in blocks, each at least half as long as all before it, until every unknown has
   rank-normalised split R-hat below 1.01, a bulk effective sample size of at least (1 / precision)^2 (so the Monte Carlo
-  error of each posterior mean is at most `precision` posterior standard deviations), a tail effective sample size of at
-  least 400 (Vehtari and others, 2021), and, with a ladder, at least 2 round trips per replica from the reference end to
-  the posterior end and back. If `max_seconds` runs out first, the draws so far are returned with `converged` False, a
+  error of each posterior mean is at most `precision` posterior standard deviations; 400 at the default 0.05, decision 83),
+  a tail effective sample size of at least 400 (together the minimum Vehtari and others, 2021, recommend), and, with a
+  ladder, at least 2 round trips per replica from the reference end to the posterior end and back. If `max_seconds` runs out first, the draws so far are returned with `converged` False, a
   `status` saying what was not met, and a `NotConvergedWarning`. At most 10,000 draws per chain are kept: past that the
   kept draws are thinned to every second one (and every second scan from then on), so a long run's memory stays bounded;
   the tests are then judged on the thinned draws, which only makes them stricter. Slow warm-up windows stop doubling at
@@ -83,11 +94,14 @@ WARMUP_RHAT_LIMIT = 1.05      # over one warm-up window: the chains have found t
 TAIL_ESS = 400                # Vehtari and others (2021)
 ROUND_TRIPS_PER_REPLICA = 2   # with a ladder: states have travelled from the reference end to the posterior end and back
 VALLEY = 2.0                  # log-density dip on the line between two points that puts them in different peaks
-SEARCH_BATCH = 8              # climbs per compiled call (the time limit is checked between calls)
+SEARCH_BATCH = 8              # the most climbs per compiled call; the time limit is checked between calls
+SEARCH_STARTS = 16            # the search makes at least this many climbs from starts where the density is finite
+SEARCH_FREE_SHARE = 0.01      # and goes on climbing until it has used this share of max_seconds (or made every start it aims for)
+MINOR_PEAK = 1e-4             # a peak with less than this share of the probability (normal approximation at each peak) gets no chains
 HESSIAN_BATCH = 8             # directions of the Hessian computed at once (mutatis.numerics.batching: the fastest measured)
 DETECTION = 1e-4              # the search aims to find, with 95% probability, any peak reached from 1 in 10,000 prior draws
 DETECTION_CONFIDENCE = 0.95
-SEARCH_SHARE = 0.1            # at most this share of max_seconds goes to the search
+SEARCH_SHARE = 0.1            # at most this share of max_seconds goes to the search, whatever it has found
 LBFGS_ITERATIONS, LBFGS_LINE_SEARCH = 200, 50
 NEWTON_STEPS = 20             # Newton steps after L-BFGS, to certify a peak
 PEAK_TOLERANCE = 1e-8         # certified when half the Newton decrement (the predicted further rise in log density) is below this
@@ -101,8 +115,9 @@ FIRST_WINDOW, FIRST_SLOW_WINDOW, LAST_WINDOW = 75, 25, 50
 FIRST_BLOCK, MIN_BLOCK = 100, 100
 MAX_KEPT = 10_000             # draws kept per chain; past this the kept draws are thinned (every second one), so memory is bounded
 MAX_WINDOW = 3200             # longest slow warm-up window, in scans
+SHAPE_DRAWS_PER_UNKNOWN = 5   # a slow window's draws (all chains) per unknown from which a full shape matrix is taken from the window alone
 CPU_REPLICAS, ACCELERATOR_REPLICAS, MAX_PROCESSES = 4, 64, 64
-PATHFINDER_RUNS = 4           # Pathfinder runs for the replicas' starts (more when the search found more peaks)
+PATHFINDER_RUNS = 4           # Pathfinder runs for the replicas' starts, where no peak was certified to start from
 PATHFINDER_DRAWS = 200
 NEVER, BOTTOM, TOP = -1, 0, 1
 
@@ -134,8 +149,8 @@ class Ladder:
     reference: str
 
 
-def mcmc(problem, key, step: str = "nuts", rungs="auto", reference: str = "auto", replicas="auto", starts: str = "search",
-         precision: float = 0.025, max_seconds: float = 3600.0, initial_rungs: int = 8, max_rungs: int = 64,
+def mcmc(problem, key, step: str = "nuts", rungs="decide", reference: str = "auto", replicas="auto", starts: str = "search",
+         precision: float = 0.05, max_seconds: float = 3600.0, initial_rungs: int = 8, max_rungs: int = 64,
          hmc_max_steps: int = 10, random_walk_steps: int = 10, target_acceptance: float | None = None,
          dense_limit: int = DENSE_LIMIT, processes="auto") -> Posterior:
     """Sample a posterior problem (contract 2: `log_prior`, `log_likelihood`, `draw_prior`, `size`, `proper`) until the
@@ -194,45 +209,51 @@ def _mcmc(problem, key, step, rungs, reference, starts, precision, max_seconds, 
     key_search, key_starts, key_run, key_escalated = jax.random.split(key, 4)
 
     search, timings = None, {}
+    start = shape = fit = initial = None   # fit: the mean and covariance a fitted reference is made from
     tic = time.monotonic()
     if starts == "search":
-        search = climber.search(key_search, min(rule.wall_deadline(), time.time() + SEARCH_SHARE * max_seconds))
+        now = time.time()
+        search = climber.search(key_search, min(rule.wall_deadline(), now + SEARCH_SHARE * max_seconds), free_until=now + SEARCH_FREE_SHARE * max_seconds)
         runner.unload("climb")      # its memory is needed for what follows; reloaded if the chains' peaks are checked
-        initial = _spread(search, R) if search.n_peaks else _initial_points(problem, key_starts, log_target, R)
-    else:
-        initial = _initial_points(problem, key_starts, log_target, R)
+        if search.n_peaks:
+            start, shape, fit = _starts_at_peaks(search, key_starts, R, logp_batch)
     timings["search"], tic = time.monotonic() - tic, time.monotonic()
-    runs = min(R, max(PATHFINDER_RUNS, search.n_peaks if search else 0))
-    start, pooled = _pathfinder(runner, key_starts, log_target, initial, runs, rule.wall_deadline()) if starts != "prior" else (jnp.asarray(initial), None)
-    timings["pathfinder"] = time.monotonic() - tic
+    if start is None:               # no search, or no climb ended at a certified peak
+        initial = _initial_points(problem, key_starts, log_target, R)
+        start, shape = jnp.asarray(initial), np.ones(problem.size)
+        if starts != "prior":
+            start, pooled = _pathfinder(runner, key_starts, log_target, initial, min(R, PATHFINDER_RUNS), rule.wall_deadline())
+            if pooled is not None:
+                shape, fit = np.maximum(np.var(pooled, axis=0), 1e-12), (np.mean(pooled, axis=0), np.cov(pooled, rowvar=False))
+    timings["starts"] = time.monotonic() - tic
 
     if rungs == "decide":
-        use_ladder = search is not None and search.n_peaks >= 2
-        reason = f"the search found {search.n_peaks} separate peaks" if use_ladder else None
+        use_ladder = search is not None and len(search.matter) >= 2
+        reason = f"the search found {len(search.matter)} separate peaks that matter" if use_ladder else None
     else:
         use_ladder, reason = rungs != 1, ("always (the rungs setting)" if rungs != 1 else None)
 
     def build(ladder: bool) -> _Sampler:
-        nonlocal pooled
+        nonlocal fit
         ref, ell_fn = None, None
         if ladder and reference == "prior":
             ref, ell_fn = Reference("prior", problem.log_prior, problem.draw_prior), problem.log_likelihood
         elif ladder:
-            if pooled is None:
-                _, pooled = _pathfinder(runner, key_starts, log_target, initial, min(R, PATHFINDER_RUNS), rule.wall_deadline())
-            if pooled is None:
-                raise MCMCError("Pathfinder failed from every start, so no reference can be fitted")
-            ref = _fitted_reference(pooled)
+            if fit is None:         # prior draws were the starts, so nothing has been fitted yet
+                pooled = _pathfinder(runner, key_starts, log_target, initial, min(R, PATHFINDER_RUNS), rule.wall_deadline())[1]
+                if pooled is None:
+                    raise MCMCError("Pathfinder failed from every start, so no reference can be fitted")
+                fit = (np.mean(pooled, axis=0), np.cov(pooled, rowvar=False))
+            ref = _fitted_reference(*fit)
             ell_fn = lambda z: log_target(z) - ref.log_density(z)
         accept = TARGET_ACCEPTANCE[step] if target_acceptance is None else target_acceptance
         return _Sampler(problem.size, step, ref, ell_fn, log_target, accept, hmc_max_steps, random_walk_steps,
                         dense=problem.size <= dense_limit, names=_unknown_names(problem), logp_batch=logp_batch, runner=runner,
                         climber=climber)
 
-    scales = jnp.asarray(np.maximum(np.var(pooled, axis=0), 1e-12) if pooled is not None else np.ones(problem.size))
     automatic = rungs in ("decide", "auto")
     n_rungs = (initial_rungs if automatic else rungs) if use_ladder else 1
-    result = build(use_ladder).run(key_run, start, scales, n_rungs, automatic, max_rungs, rule,
+    result = build(use_ladder).run(key_run, start, shape, n_rungs, automatic, max_rungs, rule,
                                    may_escalate=rungs == "decide" and not use_ladder)
     earlier = None
     if isinstance(result, _Escalation):
@@ -247,7 +268,8 @@ def _mcmc(problem, key, step, rungs, reference, starts, precision, max_seconds, 
         d["density_evaluations"] += earlier.cost["densities"]
     found = search is not None and search.skipped is None
     d |= {"hardware": hw, "processes": len(runner), "process_notes": list(runner.executor.notes), "starts": starts,
-          "starts_used": search.n_starts if search else (runs if starts == "pathfinder" else 0), "peaks_found": search.n_peaks if found else None,
+          "starts_used": search.n_starts if search else (min(R, PATHFINDER_RUNS) if starts == "pathfinder" else 0),
+          "peaks_found": search.n_peaks if found else None, "peaks_that_matter": len(search.matter) if found else None,
           "search": search.summary() if search else None, "peak_search": _search_statement(search, starts, getattr(problem, "proper", True)),
           "ladder_used": d["rungs"] > 1, "ladder_reason": reason, "escalated": earlier is not None, "seconds": time.monotonic() - clock,
           "timings": timings | d["timings"]}
@@ -256,7 +278,7 @@ def _mcmc(problem, key, step, rungs, reference, starts, precision, max_seconds, 
     return result
 
 
-def nuts(problem, key, n_chains: int = 4, precision: float = 0.025, max_seconds: float = 3600.0, processes="auto") -> Posterior:
+def nuts(problem, key, n_chains: int = 4, precision: float = 0.05, max_seconds: float = 3600.0, processes="auto") -> Posterior:
     """NUTS as usually run: independent chains started from prior draws, no ladder. A named setting of `mcmc`."""
     return mcmc(problem, key, step="nuts", rungs=1, replicas=n_chains, starts="prior", precision=precision, max_seconds=max_seconds,
                 processes=processes)
@@ -368,16 +390,15 @@ def _pathfinder(runner, key, log_target, initial, runs: int, deadline: float):
     return jnp.asarray(np.stack(starts)), (np.concatenate(pooled) if pooled else None)
 
 
-def _fitted_reference(draws, variance_inflation: float = 4.0) -> Reference:
-    """A normal distribution with the mean and (inflated) covariance of Pathfinder's draws. Inflated because Pathfinder,
-    like other optimisation-based approximations, tends to be too narrow, and a reference narrower than the posterior makes
-    other peaks harder to reach."""
-    mean = np.mean(draws, axis=0)
-    cov = variance_inflation * (np.atleast_2d(np.cov(draws, rowvar=False)) + 1e-9 * np.eye(draws.shape[1]))
-    chol = jnp.asarray(np.linalg.cholesky(cov))
+def _fitted_reference(mean, cov, variance_inflation: float = 4.0) -> Reference:
+    """A normal distribution with the given mean and the given covariance inflated. Inflated because approximations made at
+    a peak (the normal approximation there, Pathfinder's) tend to be too narrow, and a reference narrower than the posterior
+    makes other peaks harder to reach."""
+    mean = np.asarray(mean, dtype=float)
+    d = len(mean)
+    chol = jnp.asarray(np.linalg.cholesky(variance_inflation * (np.atleast_2d(cov) + 1e-9 * np.eye(d))))
     mean = jnp.asarray(mean)
     log_det = 2.0 * jnp.sum(jnp.log(jnp.diagonal(chol)))
-    d = draws.shape[1]
 
     def log_density(z):
         u = jax.scipy.linalg.solve_triangular(chol, z - mean, lower=True)
@@ -392,8 +413,13 @@ def _climb_one(log_target):
     """Climbs from x0 to the nearest peak: L-BFGS, then Newton steps (each the full step, halved until the density rises by at
     least a quarter of the rise the curvature predicts) until the end point is certified a peak or a step fails. Certified:
     minus the Hessian is positive definite (the density falls in every direction) and half the Newton decrement (the further
-    rise predicted) is below `PEAK_TOLERANCE`. Returns the end point, its log density, whether it is certified, and the peak's
-    standard deviations there (square roots of the diagonal of minus the inverse Hessian).
+    rise predicted) is below `PEAK_TOLERANCE`. Returns the end point, its log density, whether it is certified, and the
+    covariance of the normal approximation there (the inverse of minus the Hessian). From a start where the density is not
+    finite (for instance where the model has no solution) nothing is tried: the start comes back, not certified, with a log
+    density of minus infinity.
+
+    The program takes a batch of starts and a count, and climbs from the first `count` of them (the rest come back as zeros),
+    so that one compiled program serves calls of every size (as the sampler's scans, decision 78).
 
     Written to hold little memory (decision 76): the climbs of a batch run one after another, not together; the Hessian is
     computed `HESSIAN_BATCH` directions at a time; and the Newton step appears once in the program (XLA copies the code of
@@ -435,10 +461,19 @@ def _climb_one(log_target):
         state = (x, log_target(x), jnp.zeros(d), jnp.zeros(()), False, jnp.zeros((d, d)), 0, False, False)
         x, fx, _, decrement, concave, L, _, _, _ = jax.lax.while_loop(unfinished, newton_then_step, state)
         certified = concave & (decrement / 2 < PEAK_TOLERANCE) & jnp.isfinite(fx)
-        sd = jnp.sqrt(jnp.diagonal(jax.scipy.linalg.cho_solve((L, True), jnp.eye(x.shape[0]))))
-        return x, fx, certified, sd
+        return x, fx, certified, jax.scipy.linalg.cho_solve((L, True), jnp.eye(d))
 
-    return lambda x0s: jax.lax.map(climb, x0s)
+    def from_start(x0):
+        d = x0.shape[0]
+        nowhere = lambda x0: (x0, jnp.array(-jnp.inf, x0.dtype), jnp.array(False), jnp.zeros((d, d), x0.dtype))
+        return jax.lax.cond(jnp.isfinite(log_target(x0)), climb, nowhere, x0)
+
+    def some(x0s, count):
+        d = x0s.shape[1]
+        skip = lambda x0: (jnp.zeros(d, x0s.dtype), jnp.zeros((), x0s.dtype), jnp.array(False), jnp.zeros((d, d), x0s.dtype))
+        return jax.lax.map(lambda a: jax.lax.cond(a[0] < count, from_start, skip, a[1]), (jnp.arange(x0s.shape[0]), x0s))
+
+    return some
 
 
 def _valley_between(a, b, value_a, value_b, logp_batch, valley: float = VALLEY, n_points: int = 20) -> bool:
@@ -451,30 +486,31 @@ def _valley_between(a, b, value_a, value_b, logp_batch, valley: float = VALLEY, 
 
 class _Peaks:
     """Points grouped into peaks, each represented by its highest point. Points are taken highest first. A point joins the
-    first peak (highest first) that it coincides with (only when standard deviations are given: within `SAME_PEAK` of the
+    first peak (highest first) that it coincides with (only when covariances are given: within `SAME_PEAK` of the
     representative, in the representative's standard deviations) or that it reaches without a valley on the straight line;
     otherwise it starts a new peak."""
 
     def __init__(self, logp_batch, valley: float = VALLEY):
         self.logp_batch, self.valley = logp_batch, valley
-        self.points, self.values, self.sds = [], [], []
+        self.points, self.values, self.covs = [], [], []
 
-    def add(self, points, values=None, sds=None) -> tuple[np.ndarray, int]:
-        """Add points; returns the peak of each (-1 where the density is not finite) and how many new peaks they revealed."""
+    def add(self, points, values=None, covs=None) -> tuple[np.ndarray, int]:
+        """Add points (with the covariance of the normal approximation at each, if they are certified peaks); returns the
+        peak of each (-1 where the density is not finite) and how many new peaks they revealed."""
         points = np.asarray(points, dtype=float).reshape(-1, np.shape(points)[-1])
         values = np.asarray(self.logp_batch(jnp.asarray(points)) if values is None else values, dtype=float)
         labels, before = np.full(len(points), -1), len(self.points)
         finite = np.flatnonzero(np.isfinite(values))
         for i in finite[np.argsort(-values[finite])]:
             order = sorted(range(len(self.points)), key=lambda g: -self.values[g])
-            near = [g for g in order if self.sds[g] is not None and np.sum(((points[i] - self.points[g]) / self.sds[g]) ** 2) < SAME_PEAK]
+            near = [g for g in order if self.covs[g] is not None and np.sum((points[i] - self.points[g]) ** 2 / np.diag(self.covs[g])) < SAME_PEAK]
             g = near[0] if near else next((g for g in order if not _valley_between(self.points[g], points[i], self.values[g], values[i],
                                                                                     self.logp_batch, self.valley)), None)
             if g is None:
                 g = len(self.points)
-                self.points.append(points[i]), self.values.append(float(values[i])), self.sds.append(None if sds is None else sds[i])
+                self.points.append(points[i]), self.values.append(float(values[i])), self.covs.append(None if covs is None else covs[i])
             elif values[i] > self.values[g]:
-                self.points[g], self.values[g], self.sds[g] = points[i], float(values[i]), (None if sds is None else sds[i])
+                self.points[g], self.values[g], self.covs[g] = points[i], float(values[i]), (None if covs is None else covs[i])
             labels[i] = g
         return labels, len(self.points) - before
 
@@ -490,9 +526,11 @@ def _group_peaks(points: np.ndarray, logp_batch, valley: float = VALLEY) -> tupl
 @dataclass
 class _Search:
     n_starts: int                 # climbs made
+    n_finite: int                 # of them, from starts where the density is finite
     n_certified: int              # climbs that ended at a certified peak
-    values: np.ndarray            # (peaks,): each peak's highest log density
-    members: list                 # per peak: points from which a climb reached it
+    points: np.ndarray            # (peaks, unknowns): each peak's highest point
+    values: np.ndarray            # (peaks,): the log density there
+    covs: np.ndarray              # (peaks, unknowns, unknowns): the covariance of the normal approximation there
     seconds: float
     stopped: str                  # why the search stopped
     skipped: str | None = None    # why there was no search, if there was none
@@ -502,13 +540,31 @@ class _Search:
         return len(self.values)
 
     @property
+    def shares(self) -> np.ndarray:
+        """Each peak's share of the probability by the normal approximation at each peak (Laplace's): its height times the
+        volume of its normal approximation, over the sum of these. Rough, where the peaks are far from normal."""
+        if not self.n_peaks:
+            return np.zeros(0)
+        log_mass = self.values + 0.5 * np.linalg.slogdet(self.covs)[1]
+        mass = np.exp(log_mass - log_mass.max())
+        return mass / mass.sum()
+
+    @property
+    def matter(self) -> np.ndarray:
+        """The peaks with at least `MINOR_PEAK` of the probability by `shares`, the largest share first."""
+        shares = self.shares
+        order = np.argsort(-shares, kind="stable")
+        return order[shares[order] >= MINOR_PEAK]
+
+    @property
     def detection_limit(self) -> float | None:
         """The smallest share of starting draws from which a peak must be reached to be found with 95% probability."""
         return float(np.log(1.0 / (1.0 - DETECTION_CONFIDENCE)) / self.n_starts) if self.n_starts else None
 
     def summary(self) -> dict:
-        return {"starts": self.n_starts, "certified": self.n_certified, "peaks": self.n_peaks, "peak_log_densities": self.values.tolist(),
-                "detection_limit": self.detection_limit, "seconds": self.seconds, "stopped": self.stopped, "skipped": self.skipped}
+        return {"starts": self.n_starts, "finite": self.n_finite, "certified": self.n_certified, "peaks": self.n_peaks,
+                "peak_log_densities": self.values.tolist(), "peak_shares": self.shares.tolist(), "detection_limit": self.detection_limit,
+                "seconds": self.seconds, "stopped": self.stopped, "skipped": self.skipped}
 
 
 def _search_statement(search: "_Search | None", starts: str, proper: bool) -> str:
@@ -520,6 +576,9 @@ def _search_statement(search: "_Search | None", starts: str, proper: bool) -> st
     draws = "prior draws" if proper else "standard normal draws"
     found = (f"{search.n_peaks} peak{'s' if search.n_peaks != 1 else ''} found" if search.n_certified
              else "no climb ended at a certified peak")
+    minor = search.n_peaks - len(search.matter)
+    if minor:
+        found += f", {minor} of them with less than 1 in {1.0 / MINOR_PEAK:,.0f} of the probability by the normal approximation at each peak"
     return (f"searched {search.n_starts:,} starts ({found}): a peak reached from fewer than 1 in "
             f"{1.0 / search.detection_limit:,.0f} {draws} could have been missed")
 
@@ -531,71 +590,96 @@ class _Climber:
         self.problem, self.log_target, self.logp_batch, self.runner = problem, log_target, logp_batch, runner
         self.d, self.proper = problem.size, getattr(problem, "proper", True)
         self._draw = jax.jit(jax.vmap(problem.draw_prior)) if self.proper else None
+        self._seconds = None   # the last calls' time per climb
 
-    def _climb(self, batches: list, deadline: float) -> list:
-        self.runner.ensure("climb", _climb_one(self.log_target), np.zeros((SEARCH_BATCH, self.d)))
-        return self.runner.map("climb", [[b] for b in batches], deadline)
+    def _climb(self, points: np.ndarray, deadline: float):
+        """Climbs from `points`, spread over the processes in turn, in compiled calls of as many climbs as take about
+        CALL_SECONDS by the last calls' time per climb (one each while that is not known; at most SEARCH_BATCH), with
+        `deadline` (wall-clock time) checked between calls. Returns how many of the points (the first ones) were reached
+        before the deadline, and their climbs' end points, log densities, certificates and covariances."""
+        points = np.asarray(points, dtype=float).reshape(-1, self.d)
+        self.runner.ensure("climb", _climb_one(self.log_target), np.zeros((SEARCH_BATCH, self.d)), np.int64(1))
+        size = _call_sizes(SEARCH_BATCH, self._seconds)[0]
+        groups = [points[i:i + size] for i in range(0, len(points), size)]
+        calls = [[np.concatenate([g, np.zeros((SEARCH_BATCH - len(g), self.d))]), np.int64(len(g))] for g in groups]
+        tic = time.monotonic()
+        outs = self.runner.map("climb", calls, deadline)
+        made = [(len(g), o) for g, o in zip(groups, outs) if o is not None]
+        n = sum(k for k, _ in made)
+        if n:
+            self._seconds = (time.monotonic() - tic) * min(len(self.runner), len(made)) / n
+        cut = lambda j: (np.concatenate([np.asarray(o[j])[:k] for k, o in made]) if made
+                         else np.zeros((0,) + ((self.d,), (), (), (self.d, self.d))[j], dtype=(float, float, bool, float)[j]))
+        return n, cut(0), cut(1), cut(2), cut(3)
 
-    def _starting_points(self, key) -> np.ndarray:
+    def _starting_points(self, key, n: int) -> np.ndarray:
+        keys = jax.random.split(key, -(-n // SEARCH_BATCH))
         if self.proper:
-            return np.asarray(self._draw(jax.random.split(key, SEARCH_BATCH)))
-        return np.asarray(jax.random.normal(key, (SEARCH_BATCH, self.d)))
+            return np.concatenate([np.asarray(self._draw(jax.random.split(k, SEARCH_BATCH))) for k in keys])[:n]
+        return np.concatenate([np.asarray(jax.random.normal(k, (SEARCH_BATCH, self.d))) for k in keys])[:n]
 
-    def search(self, key, deadline: float, target: int | None = None, keep: int = 64) -> _Search:
-        """Climbs from starting draws, in rounds spread over the processes, until `target` starts (enough for the detection
-        limit) are made and the last round found no new peak, or until `deadline` (wall-clock time)."""
+    def search(self, key, deadline: float, target: int | None = None, free_until: float | None = None) -> _Search:
+        """Climbs from starting draws, in rounds spread over the processes (each round twice the last), until `deadline`
+        (wall-clock time); or until `target` starts are made (enough for the detection limit) and the last round found no
+        new peak; or, when `free_until` is given and has passed, as soon as `SEARCH_STARTS` climbs have been made from starts
+        where the density is finite. So a search whose climbs are cheap makes many, and one whose climbs are expensive a
+        few (decision 81)."""
         began = time.monotonic()
         if self.d > SEARCH_LIMIT:
-            return _Search(0, 0, np.zeros(0), [], 0.0, "skipped",
+            return _Search(0, 0, 0, np.zeros((0, self.d)), np.zeros(0), np.zeros((0, self.d, self.d)), 0.0, "skipped",
                            f"{self.d} unknowns, more than {SEARCH_LIMIT}; certifying a peak needs the full Hessian")
-        target = target or int(np.ceil(np.log(1.0 / (1.0 - DETECTION_CONFIDENCE)) / DETECTION / SEARCH_BATCH)) * SEARCH_BATCH
-        peaks, members, n_starts, n_certified = _Peaks(self.logp_batch), [], 0, 0
-        per_round, most = len(self.runner), 64 * len(self.runner)
+        target = target or int(np.ceil(np.log(1.0 / (1.0 - DETECTION_CONFIDENCE)) / DETECTION))
+        peaks, n_starts, n_finite, n_certified = _Peaks(self.logp_batch), 0, 0, 0
+        n, most = len(self.runner), 64 * SEARCH_BATCH * len(self.runner)   # climbs in a round
         while True:
-            batches = []
-            for _ in range(per_round):
-                key, k = jax.random.split(key)
-                batches.append(self._starting_points(k))
-            ends, starts_reached = [], []
-            for batch, out in zip(batches, self._climb(batches, deadline)):
-                if out is None:
-                    continue
-                x, value, certified, sd = out
-                n_starts, n_certified = n_starts + len(batch), n_certified + int(certified.sum())
-                ends.append((x[certified], value[certified], sd[certified]))
-                starts_reached.append(batch[certified])
-            x, value, sd = (np.concatenate(a) for a in zip(*ends)) if ends else (np.zeros((0, self.d)), np.zeros(0), np.zeros((0, self.d)))
-            labels, new = peaks.add(x, value, sd)
-            for start, label in zip(np.concatenate(starts_reached) if starts_reached else [], labels):
-                members += [[] for _ in range(label + 1 - len(members))]
-                if len(members[label]) < keep:
-                    members[label].append(start)
+            few = free_until is not None and time.time() > free_until
+            key, k = jax.random.split(key)
+            starts = self._starting_points(k, min(n, max(len(self.runner), SEARCH_STARTS - n_finite)) if few else n)
+            made, x, value, certified, cov = self._climb(starts, deadline)
+            n_starts, n_finite, n_certified = n_starts + made, n_finite + int(np.isfinite(value).sum()), n_certified + int(certified.sum())
+            new = peaks.add(x[certified], value[certified], cov[certified])[1]
             if time.time() > deadline:
                 stopped = f"time limit for the search reached after {n_starts:,} starts"
                 break
             if n_starts >= target and new == 0:
-                stopped = f"{n_starts:,} starts made and the last {len(batches) * SEARCH_BATCH:,} found no new peak"
+                stopped = f"{n_starts:,} starts made and the last {made:,} found no new peak"
                 break
-            per_round = min(2 * per_round, most)
-        return _Search(n_starts, n_certified, np.asarray(peaks.values), [np.asarray(m) for m in members], time.monotonic() - began, stopped)
+            if free_until is not None and time.time() > free_until and n_finite >= SEARCH_STARTS:
+                stopped = (f"{n_starts:,} starts made ({n_finite:,} where the density is finite; at least {SEARCH_STARTS} wanted) by the time "
+                           "the search had used its free share of the time limit")
+                break
+            n = min(2 * n, most)
+        order = np.argsort(-np.asarray(peaks.values), kind="stable")
+        return _Search(n_starts, n_finite, n_certified, np.asarray(peaks.points).reshape(-1, self.d)[order], np.asarray(peaks.values)[order],
+                       np.asarray(peaks.covs).reshape(-1, self.d, self.d)[order], time.monotonic() - began, stopped)
 
     def count_peaks(self, points: np.ndarray, deadline: float) -> int:
         """How many separate certified peaks the climbs from these points reach."""
-        points = np.asarray(points, dtype=float)
-        padded = np.concatenate([points, np.repeat(points[-1:], -len(points) % SEARCH_BATCH, axis=0)])
-        outs = [o for o in self._climb(list(padded.reshape(-1, SEARCH_BATCH, self.d)), deadline) if o is not None]
+        _, x, value, certified, cov = self._climb(points, deadline)
         self.runner.unload("climb")
-        if not outs:
-            return 0
-        x, value, certified, sd = (np.concatenate(a) for a in zip(*outs))
-        return _Peaks(self.logp_batch).add(x[certified], value[certified], sd[certified])[1]
+        return _Peaks(self.logp_batch).add(x[certified], value[certified], cov[certified])[1] if certified.any() else 0
 
 
-def _spread(search: _Search, n: int) -> np.ndarray:
-    """n starting points for Pathfinder, taken round robin over the peaks (highest first), each a point from which a climb
-    reached that peak."""
-    order = np.argsort(-search.values)
-    return np.stack([search.members[order[r % len(order)]][(r // len(order)) % len(search.members[order[r % len(order)]])] for r in range(n)])
+def _starts_at_peaks(search: _Search, key, n: int, logp_batch):
+    """n starting points drawn from the normal approximations at the peaks that matter (round robin over them, the largest
+    share of the probability first), each a draw at which the density is finite (the peak itself if 10 draws give none);
+    the shape to start with, the covariance at the peak with the largest share; and the mean and covariance of those normal
+    approximations taken together with equal weights, from which a fitted reference is made."""
+    order = search.matter
+    peak = order[np.arange(n) % len(order)]
+    centres, factors = search.points[peak], np.linalg.cholesky(search.covs[peak])
+    noise = np.asarray(jax.random.normal(key, (10, n, centres.shape[1])))
+    starts, pending = centres.copy(), np.ones(n, bool)
+    for attempt in noise:
+        candidate = centres + np.einsum("nij,nj->ni", factors, attempt)
+        take = pending & np.isfinite(np.asarray(logp_batch(jnp.asarray(candidate))))
+        starts[take], pending = candidate[take], pending & ~take
+        if not pending.any():
+            break
+    centre = search.points[order].mean(axis=0)
+    apart = search.points[order] - centre
+    together = np.mean(search.covs[order] + apart[:, :, None] * apart[:, None, :], axis=0)
+    return jnp.asarray(starts), search.covs[order[0]], (centre, together)
 
 
 # ---------------------------------------------------------------------------------------------------------------- warm-up
@@ -624,17 +708,29 @@ def _respace(betas: np.ndarray, rejection: np.ndarray, n_new: int):
     return new, float(np.sum(rejection)), barrier
 
 
-def _welford_final(count, total, second, dense: bool):
-    """Stan's regularised (co)variance from sums of draws (centred at a fixed point): shrunk towards 1e-3 when there are few."""
-    n = jnp.maximum(count, 1.0)
+def _window_shape(count, total, second, old, dense: bool) -> np.ndarray:
+    """Each rung's shape (the covariance its steps are stretched by) after a slow warm-up window, from the window's draws of
+    every chain together. The draws come as sums centred at each chain's starting position: `count` draws a chain, and
+    `total` and `second` of shape (chains, rungs, ...); `old` is the shape before the window, (rungs, ...).
+
+    The (co)variance is taken around each chain's own mean and averaged over the chains, then regularised as Stan does
+    (shrunk towards 1e-3 with the weight of 5 draws). With one scale per unknown, that is the shape. A full matrix takes its
+    scales from it, and its correlations from a blend of the window's and the old shape's, with weight
+    min(1, N / (SHAPE_DRAWS_PER_UNKNOWN d)) on the window's, N the draws of all the chains and d the unknowns: a window too
+    short to determine d (d + 1) / 2 numbers adjusts the shape it was given, and a long one replaces it (decision 79)."""
+    count, total, second, old = float(count), np.asarray(total, dtype=float), np.asarray(second, dtype=float), np.asarray(old, dtype=float)
+    n, chains, d = max(count, 1.0), total.shape[0], total.shape[-1]
     mean = total / n
-    correction = n / jnp.maximum(n - 1.0, 1.0)
-    if dense:
-        cov = (second / n - mean[..., :, None] * mean[..., None, :]) * correction
-        eye = jnp.eye(mean.shape[-1])
-        return (n / (n + 5.0)) * cov + 1e-3 * (5.0 / (n + 5.0)) * eye
-    variance = jnp.maximum(second / n - mean**2, 0.0) * correction
-    return (n / (n + 5.0)) * variance + 1e-3 * (5.0 / (n + 5.0))
+    centred = second / n - (mean[..., :, None] * mean[..., None, :] if dense else mean**2)
+    within = np.mean(centred, axis=0) * n / max(n - 1.0, 1.0)                # (rungs, d, d) or (rungs, d)
+    N = chains * n
+    if not dense:
+        return (N / (N + 5.0)) * np.maximum(within, 0.0) + 1e-3 * (5.0 / (N + 5.0))
+    regularised = (N / (N + 5.0)) * within + 1e-3 * (5.0 / (N + 5.0)) * np.eye(d)
+    correlations = lambda c: c / np.sqrt(np.diagonal(c, axis1=-2, axis2=-1)[..., :, None] * np.diagonal(c, axis1=-2, axis2=-1)[..., None, :])
+    weight = min(1.0, N / (SHAPE_DRAWS_PER_UNKNOWN * d))
+    sd = np.sqrt(np.diagonal(regularised, axis1=-2, axis2=-1))
+    return (weight * correlations(regularised) + (1.0 - weight) * correlations(old)) * sd[..., :, None] * sd[..., None, :]
 
 
 # ---------------------------------------------------------------------------------------------------------- stopping rules
@@ -933,15 +1029,22 @@ class _Sampler:
         return chunk
 
     # the whole run -----------------------------------------------------------------------------------------------------
-    def run(self, key, start, scales, n_rungs, auto_rungs, max_rungs, rule, may_escalate: bool = False):
-        """Warm-up and sampling under a stopping rule. Returns a Posterior, or an _Escalation when `may_escalate` and
-        warm-up without a ladder finds that one is needed."""
+    def run(self, key, start, shape, n_rungs, auto_rungs, max_rungs, rule, may_escalate: bool = False):
+        """Warm-up and sampling under a stopping rule, from the starting points `start` (chains, unknowns) and the starting
+        `shape` of every rung: one variance per unknown, or a full covariance matrix (whichever is given, the sampler takes
+        from it what its own kind of shape needs). Returns a Posterior, or an _Escalation when `may_escalate` and warm-up
+        without a ladder finds that one is needed."""
         R, d = start.shape
+        shape = jnp.asarray(shape, dtype=float)
+        if self.dense:
+            shape = jnp.diag(shape) if shape.ndim == 1 else shape
+        else:
+            shape = jnp.diagonal(shape) if shape.ndim == 2 else shape
         betas = np.array([1.0]) if n_rungs == 1 else (np.arange(n_rungs) / (n_rungs - 1)) ** 3
         initial_step = 2.38 / np.sqrt(d) if self.step == "random_walk" else 0.5
         z = jnp.broadcast_to(start[:, None, :], (R, n_rungs, d))
         step_size = jnp.full((R, n_rungs), initial_step)
-        inv_mass = jnp.broadcast_to(jnp.diag(scales) if self.dense else scales, (R, n_rungs) + ((d, d) if self.dense else (d,)))
+        inv_mass = jnp.broadcast_to(shape, (R, n_rungs) + shape.shape)
         state = {"key": key, "scan": 0}
         cost = {"gradients": 0, "densities": 0}
         track = None  # (labels, last_end, trips): kept for as long as the ladder is not respaced
@@ -976,13 +1079,14 @@ class _Sampler:
             n_scans, kind = window
             accumulate = kind == "slow"
             carry = carry_for(z, step_size, inv_mass, betas, track)
+            before = cost["gradients"]
             carry, outs, out_of_time = run_scans(carry, n_scans, True, accumulate)
             z, step_size, _, da, _, labels, last_end, trips, sums = carry
             track = (labels, last_end, trips)
             if kind == "last":
                 step_size = jnp.exp(da.log_step_size_avg)
             draws = top_draws(outs)
-            entry = {"window": kind, "planned": n_scans, "scans": draws.shape[1], "rungs": len(betas)}
+            entry = {"window": kind, "planned": n_scans, "scans": draws.shape[1], "rungs": len(betas), "gradients": cost["gradients"] - before}
             if out_of_time:
                 history.append(entry)
                 cost["seconds"] = time.monotonic() - began
@@ -991,7 +1095,7 @@ class _Sampler:
                 return self._result(record, betas, step_size, cost, history, track, rule, "warm-up", keep_ladder=False)
             if kind == "slow":
                 count, _, total, second = sums
-                inv_mass = _welford_final(count, total, second, self.dense)
+                inv_mass = jnp.broadcast_to(jnp.asarray(_window_shape(count, total, second, inv_mass[0], self.dense)), inv_mass.shape)
                 entry["rhat"] = float(np.max(split_rhat(draws))) if draws.shape[1] >= 4 else float("inf")
                 if n_rungs == 1:
                     entry["peaks"] = self._peaks_among_chains(draws, np.asarray(z[:, -1]), entry["rhat"], rule.wall_deadline())

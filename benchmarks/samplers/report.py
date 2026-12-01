@@ -225,7 +225,7 @@ def _evidence_name(r: dict) -> str:
     return "stepping_stones" if (r.get("evidence", {}).get("stepping_stones") or {}).get("log_value") is not None else "bridge"
 
 
-PHASES = ("search", "pathfinder", "warm-up", "sampling")
+PHASES = ("search", "starts", "warm-up", "sampling")   # "starts" was "pathfinder" in runs stored before decision 80
 NOT_CONVERGED = '<span class="nc">⚠ DID NOT CONVERGE</span>'
 
 
@@ -479,7 +479,7 @@ def write(run_dir: Path) -> Path:
             f'<td class="l">{_e(d.get("ladder_reason")) if d.get("ladder_used") else "no"}</td><td>{_num(d.get("rungs"))}</td>'
             f'<td>{_num(d.get("replicas"))}</td><td>{_e(d.get("mass_matrix", "–"))}</td>'
             f'<td>{_num(sum(w.get("scans", 0) for w in d.get("warmup") or []))}</td><td>{_num(d.get("draws_per_chain"))}</td>'
-            f'<td>{_num(r.get("seconds"), 1)}</td><td class="l">{_e(" / ".join(_num((d.get("timings") or {}).get(k), 0) for k in PHASES))}</td></tr>'
+            f'<td>{_num(r.get("seconds"), 1)}</td><td class="l">{_e(" / ".join(_num((d.get("timings") or {}).get(k, (d.get("timings") or {}).get("pathfinder") if k == "starts" else None), 0) for k in PHASES))}</td></tr>'
             for r in sorted(choosers, key=lambda r: (targets.index(r["target"]), r["seed"])) for d in [r.get("diagnostics", {})])
         parts.append("<h2>What the default chose</h2><p>Per run: how many climbs from prior draws the peak search made "
                      "and how many separate peaks they reached (only end points certified as peaks count); its detection limit (a "
@@ -489,7 +489,7 @@ def write(run_dir: Path) -> Path:
                      "sampling ran, both set by the convergence tests.</p><div class='card'><table><tr><th class='l'>Target</th>"
                      "<th>Seed</th><th>Starts</th><th>Peaks</th><th>Could miss a peak reached from fewer than</th><th class='l'>Ladder</th><th>Rungs</th><th>Chains</th><th>Mass matrix</th>"
                      "<th>Warm-up scans</th><th>Draws per chain</th><th>Seconds</th><th class='l'>Seconds by phase: search / "
-                     "Pathfinder / warm-up / sampling</th></tr>" + body + "</table></div>")
+                     "starts / warm-up / sampling</th></tr>" + body + "</table></div>")
 
     wrong = [r for r in ok if r.get("confidently_wrong")]
     parts.append("<h2>Confidently wrong runs</h2>")

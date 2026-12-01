@@ -16,10 +16,10 @@ import pytest
 import scipy.stats as ss
 
 from mutatis.infer.evidence import evidence
-from mutatis.infer.mcmc import (CALL_SECONDS, CHUNK, MAX_WINDOW, MCMCError, NotConvergedWarning, Reference, _call_sizes, _Climber,
-                                _climb_one, _convergence, _FixedLength,
-                                _group_peaks, _plan, _Record, _respace, _Runner, _Sampler, _Search, _search_statement, _UntilConverged,
-                                _welford_final, _windows, hardware, mcmc, nuts, split_rhat)
+from mutatis.infer.mcmc import (CALL_SECONDS, CHUNK, MAX_WINDOW, SEARCH_STARTS, SHAPE_DRAWS_PER_UNKNOWN, MCMCError, NotConvergedWarning, Reference,
+                                _call_sizes, _Climber, _climb_one, _convergence, _FixedLength, _group_peaks, _plan, _Record, _respace,
+                                _Runner, _Sampler, _Search, _search_statement, _starts_at_peaks, _UntilConverged, _window_shape, _windows,
+                                hardware, mcmc, nuts, split_rhat)
 from mutatis.numerics.parallel import Local, compile_program
 from mutatis.infer.problem import build_problem
 from mutatis.infer.smc import smc
@@ -111,17 +111,54 @@ def test_slow_warmup_windows_stop_doubling():
         history.append({"window": kind, "planned": n, "scans": n, "rhat": 2.0})   # chains never agree
 
 
-def test_dense_mass_matrix_from_sums():
+def _sums(draws):
+    """The sampler's sums for a window: draws of shape (chains, draws, d), centred at each chain's first draw; one rung."""
+    x = draws - draws[:, :1]
+    return float(draws.shape[1]), x.sum(axis=1)[:, None], np.einsum("cni,cnj->cij", x, x)[:, None], (x**2).sum(axis=1)[:, None]
+
+
+def _stretch(shape, truth):
+    """How much longer than wide the sampler sees a posterior with covariance `truth` when its steps are stretched by `shape`:
+    the largest over the smallest standard deviation in the stretched coordinates (1 is ideal)."""
+    relative = np.linalg.eigvals(np.linalg.solve(shape, truth)).real
+    return float(np.sqrt(relative.max() / relative.min()))
+
+
+def test_shape_from_a_long_window_is_the_regularised_covariance_over_all_chains():
     rng = np.random.default_rng(0)
-    draws = rng.multivariate_normal([1.0, -2.0, 0.5], [[1.0, 0.6, 0.0], [0.6, 2.0, -0.3], [0.0, -0.3, 0.5]], size=400)
-    origin = draws[0]
-    x = draws - origin
-    n = len(draws)
-    dense = np.asarray(_welford_final(jnp.asarray(float(n)), jnp.asarray(x.sum(0)), jnp.asarray(x.T @ x), True))
-    expected = (n / (n + 5.0)) * np.cov(draws, rowvar=False) + 1e-3 * (5.0 / (n + 5.0)) * np.eye(3)
-    np.testing.assert_allclose(dense, expected, rtol=1e-10)
-    diagonal = np.asarray(_welford_final(jnp.asarray(float(n)), jnp.asarray(x.sum(0)), jnp.asarray((x**2).sum(0)), False))
-    np.testing.assert_allclose(diagonal, np.diag(expected), rtol=1e-10)
+    cov = np.array([[1.0, 0.6, 0.0], [0.6, 2.0, -0.3], [0.0, -0.3, 0.5]])
+    draws = rng.multivariate_normal([1.0, -2.0, 0.5], cov, size=(4, 100)) + 5.0 * rng.normal(size=(4, 1, 3))   # chains in different places
+    count, total, second, squares = _sums(draws)
+    N = 400
+    within = np.mean([np.cov(chain, rowvar=False) for chain in draws], axis=0)       # around each chain's own mean
+    expected = (N / (N + 5.0)) * within + 1e-3 * (5.0 / (N + 5.0)) * np.eye(3)
+    old = np.diag([9.0, 0.01, 4.0])[None]                                             # 400 draws for 3 unknowns: the old shape plays no part
+    np.testing.assert_allclose(_window_shape(count, total, second, old, True)[0], expected, rtol=1e-10)
+    np.testing.assert_allclose(_window_shape(count, total, squares, np.ones((1, 3)), False)[0], np.diag(expected), rtol=1e-10)
+
+
+def test_shape_from_a_short_window_adjusts_the_old_shape_and_does_not_collapse():
+    """58 unknowns, a posterior that is exactly standard normal, 4 chains: the first slow windows have 25 and 50 scans, too few
+    draws for a 58 x 58 matrix. A covariance from one chain's 25 draws has 34 directions of no width, and the sampler then sees
+    a posterior about 170 times longer than wide and takes its longest trajectories (as the housing model showed, decision 79).
+    The shape must stay close to a good old one, take its scales from the window, and rely on the window alone once it is long."""
+    rng = np.random.default_rng(0)
+    d, truth = 58, np.eye(58)
+    for scans, limit in ((25, 2.2), (50, 2.6), (100, 2.5), (200, 2.0), (400, 1.7)):
+        draws = rng.normal(size=(4, scans, d))
+        count, total, second, _ = _sums(draws)
+        shape = _window_shape(count, total, second, truth[None], True)[0]
+        assert _stretch(shape, truth) < limit, (scans, _stretch(shape, truth))
+        alone = (scans / (scans + 5.0)) * np.cov(draws[0], rowvar=False) + 1e-3 * (5.0 / (scans + 5.0)) * np.eye(d)   # one chain, as before
+        assert scans > 50 or _stretch(alone, truth) > 100
+    # scales come from the window whatever the old shape says; correlations it cannot determine stay the old ones
+    scaled = 0.01 * rng.normal(size=(4, 25, d))
+    count, total, second, _ = _sums(scaled)
+    old = np.full((d, d), 0.5) + 0.5 * np.eye(d)
+    shape = _window_shape(count, total, second, old[None], True)[0]
+    np.testing.assert_allclose(np.sqrt(np.diag(shape)), 0.01, rtol=0.35)
+    weight = 100 / (SHAPE_DRAWS_PER_UNKNOWN * d)
+    assert abs(np.median((shape / np.sqrt(np.outer(np.diag(shape), np.diag(shape))))[np.triu_indices(d, 1)]) - (1 - weight) * 0.5) < 0.05
 
 
 def test_valley_test_separates_peaks_and_joins_one():
@@ -147,17 +184,32 @@ def test_a_climb_certifies_peaks_and_rejects_saddles_and_unfinished_points():
     cannot move (the gradient is zero) and must not be certified, as the density rises along x there. Climbs from elsewhere
     end at a peak, certified."""
     f = lambda z: -(z[0] ** 2 - 1.0) ** 2 - z[1] ** 2
-    climb = compile_program(_climb_one(f), np.zeros((8, 2)))
+    climb = compile_program(_climb_one(f), np.zeros((8, 2)), np.int64(8))
     starts = np.array([[0.0, 0.0], [0.3, 1.0], [-0.2, -2.0], [2.0, 0.5], [-3.0, 1.0], [0.0, 0.0], [0.7, 0.0], [-0.7, 0.0]])
-    x, value, certified, sd = (np.asarray(a) for a in climb(starts))
+    x, value, certified, cov = (np.asarray(a) for a in climb(starts, np.int64(8)))
     assert not certified[0] and not certified[5], x[[0, 5]]
     assert certified[[1, 2, 3, 4, 6, 7]].all()
     # the certificate: the predicted further rise is below 1e-8, so the value is within 1e-8 of the peak's (0), and with
     # curvature 8 along x the position within sqrt(2 x 1e-8 / 8) = 5e-5 of it
     assert np.all(value[certified] > -1e-8) and np.all(value[certified] <= 0.0)
     np.testing.assert_allclose(np.abs(x[certified][:, 0]), 1.0, atol=5e-5)
-    # standard deviations from minus the Hessian at the end point: diag(12 x^2 - 4, 2)
-    np.testing.assert_allclose(sd[1], [1 / np.sqrt(12 * x[1, 0] ** 2 - 4), 1 / np.sqrt(2.0)], rtol=1e-12)
+    # the covariance of the normal approximation: the inverse of minus the Hessian at the end point, diag(12 x^2 - 4, 2)
+    np.testing.assert_allclose(cov[1], np.diag([1 / (12 * x[1, 0] ** 2 - 4), 1 / 2.0]), rtol=1e-12, atol=1e-15)
+    # a call for 3 climbs makes the first 3 and no more: the same results for those, zeros for the rest
+    first = [np.asarray(a) for a in climb(starts, np.int64(3))]
+    for whole, part in zip((x, value, certified, cov), first):
+        np.testing.assert_array_equal(part[:3], whole[:3])
+        assert not part[3:].any()
+
+
+def test_a_climb_from_a_start_without_a_density_goes_nowhere():
+    """Where the density is not finite (a model without a solution there), nothing is tried: the start comes back, not
+    certified, with minus infinity, so the search can tell it from a climb that failed."""
+    f = lambda z: jnp.where(z[0] > 0, -jnp.sum((z - 1.0) ** 2), -jnp.inf)
+    climb = compile_program(_climb_one(f), np.zeros((8, 2)), np.int64(8))
+    x, value, certified, _ = (np.asarray(a) for a in climb(np.array([[-1.0, 0.0], [0.5, 3.0]] + [[0.0, 0.0]] * 6), np.int64(2)))
+    assert not certified[0] and value[0] == -np.inf and np.array_equal(x[0], [-1.0, 0.0])
+    assert certified[1] and np.allclose(x[1], 1.0, atol=1e-4)
 
 
 def test_ridge_points_of_a_curved_peak_are_not_peaks():
@@ -189,8 +241,44 @@ def test_search_stops_once_enough_starts_find_nothing_new_and_states_its_detecti
 
 
 def test_search_stops_at_its_time_limit():
-    search = _climber(_normal_target(d=5)).search(jax.random.key(0), 0.0)   # deadline already passed: one round, one batch
-    assert search.n_starts == 8 and "time limit" in search.stopped
+    search = _climber(_normal_target(d=5)).search(jax.random.key(0), 0.0)   # deadline already passed: one call, of one climb
+    assert search.n_starts == 1 and "time limit" in search.stopped
+
+
+def test_a_search_past_its_free_time_makes_only_the_starts_it_must():
+    """Once the search has used its free share of the time limit (here: none), it stops as soon as 16 climbs have been made
+    from starts where the density is finite. Half of this target's prior draws have none."""
+    plain = _climber(_normal_target(d=5)).search(jax.random.key(0), float("inf"), free_until=0.0)
+    assert plain.n_starts == plain.n_finite == SEARCH_STARTS and plain.n_peaks == 1 and "free share" in plain.stopped
+    half = _climber(_Truncated()).search(jax.random.key(0), float("inf"), free_until=0.0)
+    assert half.n_finite >= SEARCH_STARTS and half.n_starts > half.n_finite and half.n_certified == half.n_finite and half.n_peaks == 1
+    assert half.summary()["finite"] == half.n_finite
+
+
+def test_peaks_that_matter_get_the_chains_and_the_main_peak_gives_the_shape():
+    """Three certified peaks in two unknowns: by height times volume (the normal approximation at each), shares of about 0.62,
+    0.38 and 4e-10. Chains start at the first two in turn, from draws of their normal approximations; the starting shape is
+    the first one's covariance; and a fitted reference covers the two together."""
+    points = np.array([[0.0, 0.0], [10.0, 0.0], [0.0, 10.0]])
+    covs = np.array([np.diag([1.0, 4.0]), np.diag([0.25, 1.0]), np.eye(2)])
+    values = np.array([0.0, 0.9, -20.0])                        # the second is higher but 4 times smaller in volume
+    search = _Search(48, 48, 48, points, values, covs, 1.0, "stopped")
+    mass = np.exp(values) * np.sqrt(np.linalg.det(covs))
+    np.testing.assert_allclose(search.shares, mass / mass.sum(), rtol=1e-12)
+    assert list(search.matter) == [0, 1] and search.shares[2] < 1e-9
+    assert "3 peaks found, 1 of them with less than 1 in 10,000 of the probability" in _search_statement(search, "search", True)
+    start, shape, (centre, together) = _starts_at_peaks(search, jax.random.key(0), 400, lambda z: jnp.zeros(len(z)))
+    start = np.asarray(start)
+    np.testing.assert_array_equal(shape, covs[0])
+    for k in (0, 1):
+        mine = start[k::2]
+        assert np.all(np.abs(mine.mean(axis=0) - points[k]) < 5 * np.sqrt(np.diag(covs[k]) / 200))
+        np.testing.assert_allclose(mine.var(axis=0), np.diag(covs[k]), rtol=0.5)
+    np.testing.assert_allclose(centre, [5.0, 0.0])
+    np.testing.assert_allclose(together, np.diag([0.625 + 25.0, 2.5]))
+    # a draw without a density is drawn again; with none in 10 tries the chain starts at the peak itself
+    never = _starts_at_peaks(search, jax.random.key(0), 4, lambda z: jnp.full(len(z), -jnp.inf))[0]
+    np.testing.assert_array_equal(never, points[[0, 1, 0, 1]])
 
 
 @pytest.mark.medium
@@ -324,6 +412,30 @@ def test_exact_ladder_respacing_evens_out_the_exchanges():
     assert posterior.diagnostics["rungs"] >= 2 * posterior.diagnostics["barrier"]
 
 
+def test_warm_up_keeps_trajectories_short_on_60_correlated_unknowns():
+    """60 unknowns, a normal posterior about 30 times longer than wide, 4 chains started in it with its covariance as the
+    shape (what a start at the peak with the curvature there gives). NUTS then needs about 10 gradients a draw, and warm-up
+    must keep it so: its slow windows of 25 and 50 scans have too few draws for a 60 x 60 matrix, and a shape estimated from
+    them alone made every later draw take the longest trajectory allowed, 1,023 gradients (decision 79). Counted here: the
+    gradients per chain per scan in every warm-up window and in sampling."""
+    rng = np.random.default_rng(0)
+    d = 60
+    Q = np.linalg.qr(rng.normal(size=(d, d)))[0]
+    cov = Q @ np.diag(np.geomspace(1.0, 900.0, d)) @ Q.T
+    precision = jnp.asarray(np.linalg.inv(cov))
+    log_target = lambda z: -0.5 * z @ precision @ z
+    start = jnp.asarray(rng.multivariate_normal(np.zeros(d), cov, size=4))
+    sampler = _Sampler(d, "nuts", None, None, log_target, 0.8, 10, 10, dense=True)
+    posterior = sampler.run(jax.random.key(0), start, cov, 1, False, 64, _FixedLength(500, 200))
+    diagnostics = posterior.diagnostics
+    windows = [(w["window"], w["scans"], w["gradients"] / (4 * w["scans"])) for w in diagnostics["warmup"]]
+    assert [(kind, scans) for kind, scans, _ in windows] == [("first", 50), ("slow", 25), ("slow", 50), ("slow", 100), ("slow", 250), ("last", 25)]
+    sampling = (diagnostics["gradient_evaluations"] - sum(w["gradients"] for w in diagnostics["warmup"])) / (4 * 200)
+    rates = [rate for _, _, rate in windows] + [sampling]
+    assert rates[0] < 20 and max(rates) < 2 * rates[0], rates
+    np.testing.assert_allclose(posterior.sd() / np.sqrt(np.diag(cov)), 1.0, atol=0.25)   # 800 draws: sd within sampling error
+
+
 # ------------------------------------------------------------------------------------------------------- whole sampler
 
 def _assert_matches_normal(posterior, target):
@@ -339,17 +451,21 @@ def test_single_rung_nuts_on_a_normal_target():
     posterior = nuts(target, jax.random.key(0), n_chains=2, processes=1)
     d = posterior.diagnostics
     assert d["rungs"] == 1 and d["ladder"] is None and d["converged"], d["status"]
-    assert d["max_rhat"] < 1.01 and d["min_ess"] >= 1600
+    assert d["max_rhat"] < 1.01 and d["min_ess"] >= 400      # the default standard (decision 83)
     _assert_matches_normal(posterior, target)
 
 
 @pytest.mark.medium
-def test_decide_on_one_peak_runs_plain_chains_with_a_full_mass_matrix():
+def test_the_default_on_one_peak_starts_there_and_runs_plain_chains_with_a_full_mass_matrix():
     target = _normal_target(d=10)
-    posterior = mcmc(target, jax.random.key(0), rungs="decide", processes=1)
+    posterior = mcmc(target, jax.random.key(0), processes=1)
     d = posterior.diagnostics
-    assert d["converged"] and d["rungs"] == 1 and d["peaks_found"] == 1 and d["ladder_reason"] is None, d["status"]
-    assert d["mass_matrix"] == "full" and d["starts_used"] >= np.log(20) / 1e-4 and d["peak_search"].startswith("searched")
+    assert d["converged"] and d["rungs"] == 1 and d["peaks_found"] == 1 and d["peaks_that_matter"] == 1 and d["ladder_reason"] is None, d["status"]
+    assert d["mass_matrix"] == "full" and d["starts_used"] >= SEARCH_STARTS and d["peak_search"].startswith("searched")
+    # started in the posterior with its covariance as the shape: short trajectories from the first scan, and warm-up over
+    # after the first window, two slow ones and the last
+    rates = [w["gradients"] / (d["replicas"] * w["scans"]) for w in d["warmup"]]
+    assert [w["window"] for w in d["warmup"]] == ["first", "slow", "slow", "last"] and max(rates) < 12, (d["warmup"], rates)
     _assert_matches_normal(posterior, target)
 
 
@@ -365,7 +481,7 @@ def test_ladder_on_a_normal_target(step):
 
 
 @pytest.mark.medium
-@pytest.mark.parametrize("rungs", ["auto", "decide"])   # the default (always a ladder), and a ladder only where the search finds peaks
+@pytest.mark.parametrize("rungs", ["auto", "decide"])   # always a ladder, and the default: one only where the search finds peaks
 def test_finds_two_separated_peaks_and_weighs_them(rungs):
     target = TwoPeaks()
     posterior = mcmc(target, jax.random.key(0), rungs=rungs, processes=1)

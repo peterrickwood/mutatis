@@ -966,3 +966,105 @@ gradients a scan on a model whose gradient costs 0.43 s, is for the sampler disc
 Alternatives: reading the clock inside the compiled call through a callback to Python, which is finer but untried in programs
 serialized and sent to worker processes; chunk programs compiled for several lengths, which means one compile for each length
 (minutes each on this model).
+
+**79. Warm-up estimates each rung's shape from all the chains together, and a window too short for a full matrix adjusts the
+shape it was given instead of replacing it (2026-11-30; asked for by Peter after the review of that day, parked item 6).** The
+flaw: the shape (mass matrix) was a full matrix for each chain, estimated after each slow warm-up window from that window's
+draws of that chain alone (25 scans, then 50, 100, 200: Stan's schedule, which was made for one scale per unknown). 25 or 50
+draws cannot determine a 58 x 58 matrix: fed exact standard normal draws in 58 dimensions, the estimate left 34 of 58
+directions with no width from 25 draws and 9 from 50, and the sampler then sees a posterior 172 and 203 times longer than wide
+(6 from 100 draws, 3 from 200). On the housing model, started at the peak with the curvature there as the shape, NUTS took
+about 13 gradients a draw for 100 scans and then 1,023, the most a trajectory may take, on most scans (100 scans in 15
+minutes, the next 11 in 63); with the shape never replaced, 14 throughout. Settled (`_window_shape`): the (co)variance is
+taken around each chain's own mean and averaged over the chains, then regularised as Stan does (towards 1e-3 with the weight
+of 5 draws), counting the draws of all the chains. With one scale per unknown that is the shape. A full matrix takes its
+scales from it and its correlations from a blend of the window's and the old shape's, with weight min(1, N / (5 d)) on the
+window's (N the draws of all the chains, d the unknowns): so a window with 5 draws per unknown or more decides the shape
+alone, as before, and a shorter one adjusts what it was given. Every chain at a rung now has the same shape (step sizes stay
+each chain's own); all of it is settled before the kept draws begin. Measured with the estimator alone, 58 unknowns, 4 chains,
+exact standard normal draws, windows of 25, 50, 100, 200 and 400 scans: handed the right shape, the posterior looks 1.7, 2.1,
+2.1, 1.7 and 1.5 times longer than wide (5 seeds within 0.2 of these); handed scales only for a strongly correlated truth
+(4,778 from scales alone), 2,393 and 1,014 after the first two windows, then 2.1, 1.7, 1.5 (with 8 chains, 2.1 from the second
+window). The weight's constant was tried at 10, 5, 3 and 2 draws per unknown: 10 keeps a right shape closest (at most 1.7) but
+leaves a wrong one in place a window longer; 3 and 2 give up to 3.3 and 3.9 on a right shape. The warm-up history now records
+each window's gradients. Checked (`tests/infer/test_mcmc.py`): the estimator against the regularised covariance over all
+chains, and on the 58-unknown case; and a whole run on 60 correlated unknowns (a normal about 30 times longer than wide,
+started in it with its covariance as the shape) that counts gradients per chain per scan in every warm-up window and in
+sampling: 11 to 15 throughout, where the estimate before this decision gives 958 in the window after the 25-scan one. The
+sampler's tests until then used a full matrix on at most 10 unknowns, where the same estimate wastes seconds and later windows
+repair it. Not changed: a start with scales only on a strongly correlated posterior is no better than scales until a window
+has 5 draws per unknown; a trajectory may still take 1,023 gradients. Alternatives: no full matrix until enough draws (the
+blend is the gradual form of this); blending covariances instead of correlations (slow to forget a starting scale that is
+wrong by orders of magnitude); shapes learned from gradients as well as draws (nutpie's, which needs fewer draws; not tried);
+one scale per unknown, as Stan's default (the housing model's peak is about 50 times longer than wide after scaling).
+
+**80. Chains start at the peaks the search finds, and the curvature at the main peak is their starting shape; Pathfinder is
+kept only for where no peak is certified (2026-11-30; asked for by Peter after the review, parked item 6).** Before: the
+search's peaks were used only to choose prior draws for Pathfinder runs, whose draws gave the starts and one starting scale
+per unknown. On the housing model Pathfinder took 35 minutes on 4 workers and left chains at log densities of -5,318 to
+-7,229, where the settled level is about -5,130; a climb to the peak took 9 to 14 minutes with compiling and its Hessian 2 to
+4, and from the peak with the curvature there as the shape NUTS took 13 to 14 gradients a draw from the first scan. This is
+also what the usual practice for these models hands its sampler: the mode and the Hessian there. Settled: a climb returns the
+covariance of the normal approximation at its end point (the inverse of minus the Hessian, already computed for the
+certificate). Each peak's share of the probability is taken from those approximations (height times volume; rough where a peak
+is far from normal). Chains start from draws of the normal approximations at the peaks with at least 1 in 10,000 of the
+probability, in turn, the largest share first; a draw where the density is not finite is drawn again, and after 10 the chain
+starts at the peak itself. The starting shape is the covariance at the peak with the largest share. A fitted reference for a
+ladder (needed when the prior is improper) is a normal with the mean and covariance of those approximations taken together
+with equal weights, inflated 4 times as before. Where no climb ends at a certified peak, where there is no search (more than
+200 unknowns), and with `starts="pathfinder"`, Pathfinder runs from prior draws as before. The timing reported as "pathfinder"
+is now "starts". Checked: shares, the peaks that get chains, the starts' means and spreads, the shape and the fitted
+reference's moments on a made-up search result; the default on 10 normal means starts in the posterior and finishes warm-up in
+four windows with fewer than 12 gradients a draw. Known limits: chains started from draws of the normal approximation are no
+more spread out than the posterior, so R-hat has less to catch a peak that is far from normal with; a peak with a tiny share
+by the normal approximation gets no chain even if the approximation is badly off. Alternatives: Pathfinder from the peaks (its
+draws were poor here, and it costs minutes); starts at the peak itself (chains that start together say less about agreement);
+starts spread wider than the approximation (not tried).
+
+**81. How long the peak search goes on follows from what its climbs cost; it checks its time limit between climbs (2026-11-30;
+asked for by Peter after the review; takes up part of parked item 5).** Before: about 30,000 climbs or 10% of the time limit,
+in compiled calls of 8 climbs with the limit checked only between calls; on the housing model one call took about an hour.
+Settled: one compiled program climbs from the first `count` of a batch of 8 starts, `count` given at run time (as the
+sampler's scans, decision 78); calls are sized from the last calls' time per climb to take about 10 s (one climb each until
+that is known). From a start where the density is not finite nothing is tried: the start comes back uncertified with a log
+density of minus infinity, for the cost of one evaluation. The search stops at 10% of `max_seconds` whatever it has found; or
+when it has made the starts that find, with 95% probability, a peak reached from 1 in 10,000 prior draws (about 30,000) and
+the last round found no new peak; or, once it has used 1% of `max_seconds`, as soon as it has made 16 climbs from starts where
+the density is finite. So a search whose climbs are cheap still makes thousands, and one whose climbs take minutes makes 16
+(which find, with 95% probability, a peak reached from 1 start in 5 or more). What every result states is unchanged: with N
+starts, a peak reached from fewer than 1 in N / ln 20 prior draws could have been missed. Checked: a call for 3 climbs gives
+the same as the first 3 of a call for 8; a start without a density; a search past its free time stops at 16 such starts, on a
+target where half the prior draws have no density. Still open in parked item 5: whether the certificate needs the full
+Hessian; the pool of workers not growing back after the search; the search's compiling (368 s for the housing model); one
+climb cannot be interrupted. Alternatives: 16 climbs always (gives up cheap insurance on cheap models); a budget set against
+the sampling's expected cost (not known before sampling).
+
+**82. No ladder by default: only where the search finds two or more peaks that matter, or warm-up finds the chains in separate
+peaks. Reverses decision 43 (2026-11-30; chosen by Peter after the review).** `rungs="decide"` is the default again;
+`rungs="auto"` (always a ladder) stays available. A peak matters when its share of the probability, by the normal
+approximation at each peak, is at least 1 in 10,000 (decision 80). Why: with a ladder every scan makes one trajectory at each
+moved rung (7 of the 8 a run starts with) and each worker waits for the longest of them, so a draw costs at least 7 times as
+many gradients as without, before the rungs grow; on a model whose gradient costs 0.43 s the 8-hour run of the housing model
+did not get through warm-up (how much of that was the ladder and how much decision 79's flaw was not separated). What is given
+up, by decision 43's own evidence: plain chains passed every convergence test with the spread 13 to 14% too narrow on both
+banana targets, and were confidently wrong on three held-out targets, where a ladder always was not. The benchmark suites have
+not been run with this default, nor with decisions 79 to 81, which change every method; "default" in
+`benchmarks/samplers/methods.py` now means this, and decision 43's default is there as "search_then_ladder". For the
+discussion (parked items 2 and 6): whether the ladder should come back as the default where it is cheap, and what should
+switch it on for one curved peak. Alternatives: always a ladder with fewer rungs for expensive models (still several
+gradients' cost per draw); a ladder when trajectories diverge (decision 43's untried alternative).
+
+**83. The default convergence standard asks for a bulk effective sample size of 400, not 1,600; the likelihood itself is not
+made faster yet (2026-11-30; the standard agreed by Peter after the review, to be closer to published practice).** `precision`
+now defaults to 0.05: the Monte Carlo error of each posterior mean is at most 0.05 posterior standard deviations, which needs
+(1 / 0.05)^2 = 400 effective draws; with R-hat below 1.01 and a tail effective sample size of 400, both unchanged, this is the
+minimum that Vehtari, Gelman, Simpson, Carpenter and Burkner (2021) recommend. For comparison, the housing paper's own chains
+have, by our tests, an effective sample size of 371 for the median unknown and 41 for the worst, and R-hat 1.054. The
+benchmark suites keep 0.025, stated in `benchmarks/samplers/methods.py`, so their stored results and report stay comparable.
+The likelihood (0.148 s a value and 0.431 s a gradient for the housing model, one CPU: the solve 41 ms, the starting
+covariance 10 ms, the Kalman filter 96 ms) has two known savings, neither taken here. The filter on the 74 of 122 states that
+carry anything from one period to the next or that the data load on takes 31 ms and gives the same log likelihood (difference
+2.6e-11); but which states those are must come from the model's structure, which the solved model's contract does not state,
+and changing a contract is for discussion (PLAN.md, rule 5). Counting the model's roots is 85 to 90% of the solve's time and
+is parked item 1, which changes how failures are reported. Alternatives for the standard: R-hat 1.05, as much published work
+uses (not taken: at 400 effective draws R-hat below 1.01 costs little more).

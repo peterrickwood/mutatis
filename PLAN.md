@@ -240,7 +240,15 @@ Accepted when: both published models are reproduced and the step from one to the
   (about 30% slower gradients). The housing model's mutatis version, estimated with the general sampler on all 8 workers
   (2026-11-29, 8-hour limit; its first two runs ran out of memory), ran with flat memory but did not stop at its limit, and
   was stopped 1 h 55 min past it, probably still in its first warm-up window: the time limit is now checked between scans
-  (decision 78). Whether the sampler can estimate a model this costly at all is for the sampler discussion. Still to do:
+  (decision 78). Reviewed 2026-11-30 (parked item 6): warm-up was replacing the chains' shape matrix by one estimated from too
+  few draws (25 or 50 for 58 unknowns), after which every draw took the most gradients allowed (1,023 against about 14).
+  Changed (decisions 79 to 83): the shape is estimated from all chains together and only adjusts the old one when a window is
+  short; chains start at the peaks the search certifies, with the curvature there as their first shape; the search is sized by
+  what a climb costs; the ladder runs only when more than one peak matters; the default standard is a bulk effective sample
+  size of 400. With that default the housing model's mutatis version converged in 2 h 40 min on this machine (8 chains on 4
+  cores; 27 min of it the peak search, 71 min warm-up, 62 min sampling): 2,400 draws, R-hat at most 1.009, smallest bulk
+  effective sample size 2,070, no divergences, 13 to 16 gradients a draw throughout. Its posterior is not the authors'
+  (parked item 7). Not yet done: the sampler benchmark suites rerun with these changes. Still to do:
   the base model's estimation (parked item 3; at the housing model's mode one likelihood takes 0.15 s and its gradient 0.55 s on
   this machine's 8 CPUs).
 - Found while starting on the calibration (`docs/design/stage4-gate.md`, Section 6.3): the housing model's steady-state system

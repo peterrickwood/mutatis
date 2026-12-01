@@ -1,11 +1,15 @@
 """The samplers compared, each a named setting of mutatis's own samplers, and how each one's evidence is computed.
 
-- "default": `mutatis.infer.mcmc.mcmc` at its defaults, which choose from the data and the hardware (decisions 42 and 43): a
-  peak search by optimisation, always a tempering ladder from the prior, a full mass matrix up to 200 unknowns, replicas from
-  the CPUs available, and sampling until the convergence tests are met.
+- "default": `mutatis.infer.mcmc.mcmc` at its defaults, which choose from the data and the hardware (decisions 42, 80 and
+  82): a peak search by optimisation, chains started at the peaks found, a tempering ladder from the prior only where
+  separate peaks are found, a full mass matrix up to 200 unknowns, replicas from the CPUs available, and sampling until the
+  convergence tests are met. Results stored before decision 82 under this name were run with always a ladder, which is now
+  "search_then_ladder".
+- "search_then_ladder": the default of decision 43: the peak search, then always a ladder from the prior.
 - "ladder": always a tempering ladder from the prior, Pathfinder starts and no peak search (the default of decision 41), with
   the same convergence-based stopping.
-- "adaptive" (a variant, no longer main): the try-out of decision 42, a ladder only if the data call for one.
+- "adaptive" (a variant): the try-out of decision 42, a ladder only if the data call for one; the default again since
+  decision 82.
 - "nuts": one rung, 4 chains from prior draws, the same stopping.
 - "smc": `mutatis.infer.smc.smc` at its defaults (a fixed amount of work; it has no convergence test of its own).
 
@@ -26,7 +30,9 @@ class Method:
 
 
 METHODS = {m.name: m for m in [
-    Method("default", "Default: peak search, then always a ladder from the prior, run to convergence", "mcmc"),
+    Method("default", "Default: peak search, chains started at the peaks, a ladder only if needed, run to convergence", "mcmc"),
+    Method("search_then_ladder", "Peak search, then always a ladder from the prior (decision 43's default), run to convergence", "mcmc",
+           {"rungs": "auto"}),
     Method("ladder", "Ladder always, no peak search (decision 41's default): Pathfinder starts, run to convergence", "mcmc",
            {"rungs": "auto", "starts": "pathfinder"}),
     Method("nuts", "NUTS: one rung, 4 chains from prior draws, run to convergence", "mcmc", {"rungs": 1, "starts": "prior", "replicas": 4}),
@@ -36,10 +42,13 @@ METHODS = {m.name: m for m in [
            {"rungs": "decide", "starts": "prior"}),
     Method("adaptive_hmc", "Adaptive with HMC steps (random length) instead of NUTS", "mcmc", {"rungs": "decide", "step": "hmc"}),
     Method("adaptive_random_walk", "Adaptive with random-walk steps instead of NUTS", "mcmc", {"rungs": "decide", "step": "random_walk"}),
-    Method("ladder_fitted_reference", "Default, but the ladder from a normal fitted by Pathfinder instead of the prior", "mcmc",
-           {"reference": "fitted"}),
+    Method("ladder_fitted_reference", "Always a ladder, from a normal fitted at the peaks found instead of the prior", "mcmc",
+           {"rungs": "auto", "reference": "fitted"}),
 ]}
 MAIN = ("default", "ladder", "nuts", "smc")
+
+
+PRECISION = 0.025   # the suites' own convergence standard (a bulk effective sample size of 1,600), kept when the sampler's default became 0.05
 
 
 def run(method: Method, problem, key, max_seconds: float):
@@ -48,7 +57,7 @@ def run(method: Method, problem, key, max_seconds: float):
         from mutatis.infer.smc import smc
         return smc(problem, key, **method.options)
     from mutatis.infer.mcmc import mcmc
-    return mcmc(problem, key, max_seconds=max_seconds, **method.options)
+    return mcmc(problem, key, max_seconds=max_seconds, **{"precision": PRECISION, **method.options})
 
 
 def evidence_estimates(method: Method, problem, posterior, key) -> dict:

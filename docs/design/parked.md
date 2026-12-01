@@ -126,4 +126,76 @@ Questions raised in discussion and set aside, to come back to. When one is settl
    cost of a climb rather than a fixed share, and be checked within a batch; whether certifying a peak needs the full Hessian
    (above); whether the pool should grow back after the search.
 
+6. **Why the sampler could not estimate the housing model: findings of the review of 2026-11-30 (to take with items 2, 4 and
+   5, when optimisation and sampling are discussed; Peter wants to discuss the approach to optimisation in more detail).**
+   Everything below was measured on the housing model (58 unknowns; one likelihood value 0.148 s, one gradient 0.431 s, on
+   one CPU) with scratch scripts, not kept in the repo. What was changed afterwards is in decisions 79 to 83.
+   - **The cause: warm-up replaced a good shape by a collapsed one.** The sampler learned the posterior's shape as a full
+     58 x 58 matrix, separately for each chain, from each slow warm-up window alone (25 scans, then 50, 100, 200). 25 or 50
+     draws cannot determine 58 x 58 numbers: fed exact standard normal draws in 58 dimensions, the estimator collapsed 34 of
+     58 directions from 25 draws and 9 from 50, and the sampler then sees a posterior about 200 times longer than wide (6 from
+     100 draws, 3 from 200, 2 from 400). On the model, started at the peak with the curvature there as its shape, NUTS took
+     about 13 gradients a draw for the first 100 scans, then 1,023 (the most a trajectory may take) on most scans, from the
+     scan after the first 25-scan window: 100 scans in 15 minutes, the next 11 in 63. With the shape never replaced: 14
+     gradients a draw throughout. At 1,023 gradients a draw the 50-scan and 100-scan windows alone take about 18 hours a
+     chain. Stan's schedule (which this copies) was made for one scale per unknown, where 25 draws do. The sampler's tests
+     did not show it: few unknowns, densities that cost microseconds.
+   - **What the sampler does once past that** (4 chains, 75 minutes on 2 cores each, about 25 of them compiling and starting):
+     on the reproduction (the authors' posterior) 968 draws, bulk effective sample size 1,302 for the median unknown and
+     216 for the worst, R-hat at most 1.025; on the mutatis version 1,028 draws, 1,438 and 260, R-hat at most 1.021. In
+     likelihood evaluations per effective draw (a gradient counted as 2.9): 30 for the median unknown and 181 for the worst
+     on the reproduction, against 270 and 2,411 for the authors' own chains (Dynare: the mode, then random-walk Metropolis
+     from it, 2 chains of 50,000, about 2 hours in 2017; their chains by our tests: effective sample size 371 for the median
+     unknown, 41 for the worst, R-hat 1.054). So on the same posterior gradients are about 9 to 13 times cheaper per
+     effective draw. Both runs were handed the peak and its curvature. The changed default, which must find them, then
+     estimated the mutatis version in 2 h 40 min (8 chains on 4 cores: search 27 min, warm-up 71, sampling 62): 2,400 draws,
+     R-hat at most 1.009, smallest bulk effective sample size 2,070, no divergences, 13 to 16 gradients a draw throughout.
+   - **Pathfinder was a poor start here.** 35 minutes on 4 workers, and chains left at log densities of -5,318 to -7,229
+     where the settled level is about -5,130; its pooled variances also set the first scales. A climb to the peak from a
+     chain's position took 9 to 14 minutes with compiling (most of it compiling) and the Hessian there 2 to 4. NUTS chains
+     reached the settled level within about 10 scans all the same; three of four random-walk chains had not after 12,000
+     proposals.
+   - **The mutatis version of the housing model has at least two peaks, and its main peak is not the authors' answer.** See
+     item 7.
+   - **The machine has 4 cores, not 8.** `lscpu`: 4 cores, 2 threads each; CPUs 0 to 3 share cores with CPUs 4 to 7. Eight
+     workers do about 4 cores' work (a likelihood value cost 0.275 s in a worker with its sibling busy, against 0.148 s
+     alone). The sampler counts 8 usable CPUs and runs 8 replicas in 8 workers; whether it should count cores is open.
+   - **Starting costs that do not suit an expensive model.** The 200 prior draws tried for starting points are evaluated
+     together in the main process (84 to 483 s). One scan cannot be interrupted (decision 78). Workers finish a call
+     together, so every chain waits for the longest trajectory among them.
+   - Not established: that the collapsed shape was the main cause of the 8-hour run's failure (that run also paid for the
+     search, Pathfinder and an 8-rung ladder, and could not be looked into while it ran).
+   Questions for the discussion: what the optimisation layer should be (the climbs, their certificate, their budget, item 5);
+   whether the start should be a climb at all for posteriors that are far from normal (the funnel, the bananas of item 2);
+   whether the ladder should come back as the default where it is cheap (decision 82 took it out of the default); the most
+   gradients a trajectory may take on an expensive model; counting cores instead of CPUs.
+
+7. **The mutatis version of the housing model does not have the authors' posterior (found 2026-11-30; an economics question,
+   separate from the sampler).** The mutatis version solves the long run exactly at every draw (decision 67); the authors used
+   fixed long-run values that miss their targets. At the authors' mode the log likelihood is -4,909.7 in the reproduction and
+   -5,004.1 in the mutatis version (already in decision 67). New: the mutatis version's posterior then peaks somewhere else.
+   Its main peak (log density -5,101.99 in the sampler's coordinates, certified, reached by climbs from three chains) has
+   technology shocks 3 to 11 times larger than the authors' mode and much less persistent (the second sector's: size 6.6
+   against 0.57, persistence 0.21 against 0.98; `pricing.slope_pi[m]` 1.6 against 9.2); there the mutatis version's log
+   likelihood is -4,880.9 and the reproduction's -4,925.4 (both at a chain's mean near the peak). A second certified peak, 47
+   lower (-5,149.20), has the authors' kind of answer (size 0.69, persistence 0.96); by the normal approximation at each peak
+   it holds about e^-46 of the probability. The changed default's search (16 climbs from prior draws, 15 certified) ended at
+   the main peak 11 times, at -5,149.20 3 times and at a third point, -5,126.33, once (share about 4e-12). It did not count
+   -5,149.20 as a separate peak: at 20 points on the straight line from it to a higher peak the density never fell more than 2
+   below it. So it is a low bump with a small barrier on that line, which should not hold a sampler, but a single climb, as
+   the authors ran, ends there about 1 time in 5 from prior draws. In the reproduction, a climb from the mutatis version's
+   main peak rose from -5,152.2 to -5,109.3, 8 below the authors' peak (-5,101.2) and up to 7 standard deviations from it, and
+   was not certified a peak (one direction still curves upward): a second peak or a slope back to the authors' peak, not known
+   which. Chains started only at the mode, as the authors ran, could not show either. Compared 2026-12-01, parameter by
+   parameter, with the authors' stored chains (second half of each, 50,000 draws): our draws on the reproduction (368, started
+   at the authors' mode) have means within 0.35 of the authors' posterior standard deviations for every parameter (median
+   0.07), so the reproduction is their model across the posterior, not only at the mode; its `rho_a[m]` has a thin tail down
+   to 0.18 that their chains do not have (theirs stop at 0.78). The mutatis version's posterior (the converged default run,
+   2,400 draws) is within 1.4 of those standard deviations for 51 of 58 parameters; the other 7 are the technology shocks of
+   three sectors and one price slope: sizes 3.9, 6.6 and 8.8 against 1.4, 0.7 and 3.8 (non-traded, manufacturing, housing),
+   persistence 0.37, 0.20 and 0.57 against 0.72, 0.96 and 0.71, and `pricing.slope_pi[m]` 1.6 against 9.3; commodities' are
+   unchanged. Why the exact long run moves these is not known. To settle: which answer the data support and why exact long-run
+   values move it; whether the stage-4 comparison with the published posterior should use the reproduction; whether the
+   authors' own posterior has a second peak.
+
 Also deferred, recorded elsewhere: the written report on the replication of Read (2022) (PLAN.md, end of stage 1).
