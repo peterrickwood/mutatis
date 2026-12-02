@@ -1068,3 +1068,18 @@ carry anything from one period to the next or that the data load on takes 31 ms 
 and changing a contract is for discussion (PLAN.md, rule 5). Counting the model's roots is 85 to 90% of the solve's time and
 is parked item 1, which changes how failures are reported. Alternatives for the standard: R-hat 1.05, as much published work
 uses (not taken: at 400 effective draws R-hat below 1.01 costs little more).
+
+**84. The base model is recorded as estimated and compared with its paper, not reproduced; stage 4's reproduction rests on the
+housing model (2026-12-02; chosen by Peter).** The criterion agreed before the first run (PLAN.md, stage 4) was that each
+posterior mean the paper prints lies inside our central 80% interval, with every exception listed and explained. Estimated
+jointly on our reassembled data (decision 74), with the default sampler, the model converged in 51 minutes (2,400 draws, R-hat
+at most 1.009, smallest bulk effective sample size 743): 32 of the 45 printed means are inside, 13 are outside, and the
+exceptions could be listed but not explained, because the paper's data and code are not public. What was tested and ruled out,
+and what would settle it, is parked item 8. Why this choice: the housing model has the authors' data and code, its likelihood
+equals Dynare's at their mode (decision 54) and our posterior on the reproduction matches their stored chains parameter by
+parameter (parked item 7), so the claim "reproduced" can be made there and tested; the base model keeps its role as the start
+of the edit path to the housing model (decision 71), with its equations checked against the paper's text and its long run
+against the paper's Table 2 (decisions 68 and 70). Alternatives: ask the authors for the paper's data or code, which would
+settle it in one run (still open to anyone who can); rebuild the foreign series closer to the paper's (seasonally adjusted G7
+inflation, trading partners' GDP), costly and no help with the domestic exceptions; widen the criterion until it passes (not
+taken: a tolerance is not loosened to make a comparison pass).

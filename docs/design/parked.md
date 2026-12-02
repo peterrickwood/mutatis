@@ -3,6 +3,9 @@
 Questions raised in discussion and set aside, to come back to. When one is settled, record the outcome in
 [decisions.md](decisions.md) or [PLAN.md](../../PLAN.md) and remove it here.
 
+Agreed 2026-12-01: items 2, 4, 5, 6 and 9 (the general approach to sampling, optimisation and estimation) are taken up
+together after the demonstrations are done, not before.
+
 1. **How the forward-looking solve reports failure (parked 2026-11-26).** Counting the model's roots, to tell "no stable
    solution" from "many stable solutions", is 85 to 90% of the solve's time: the complex eigenvalues of a 2n × 2n matrix (40
    variables: 1.10 s of 1.24 s for 100 solves; 80 variables: 5.51 s of 6.75 s). Judging the outcome from the solution itself
@@ -194,8 +197,55 @@ Questions raised in discussion and set aside, to come back to. When one is settl
    2,400 draws) is within 1.4 of those standard deviations for 51 of 58 parameters; the other 7 are the technology shocks of
    three sectors and one price slope: sizes 3.9, 6.6 and 8.8 against 1.4, 0.7 and 3.8 (non-traded, manufacturing, housing),
    persistence 0.37, 0.20 and 0.57 against 0.72, 0.96 and 0.71, and `pricing.slope_pi[m]` 1.6 against 9.3; commodities' are
-   unchanged. Why the exact long run moves these is not known. To settle: which answer the data support and why exact long-run
-   values move it; whether the stage-4 comparison with the published posterior should use the reproduction; whether the
-   authors' own posterior has a second peak.
+   unchanged. Why the exact long run moves these is not known. Two checks proposed and left for when this is taken up
+   (2026-12-01): which data series the large technology shocks explain at each answer; and the model estimated again with
+   manufacturing's measurement error (fixed at 0.354 by the authors) given a prior, to see whether its technology shock
+   shrinks back, which would say the shock was absorbing noise in that series. To settle: which answer the data support and
+   why exact long-run values move it; whether the stage-4 comparison with the published posterior should use the reproduction;
+   whether the authors' own posterior has a second peak.
+
+8. **The base model's posterior differs from its paper's for 13 of 45 parameters, cause not established (found 2026-12-01;
+   recorded as not reproduced, decision 84).** Estimated jointly on our reassembled data, 13 of the 45 posterior means the
+   paper prints are outside our central 80% interval (turned around, our mean is inside the paper's printed 90% interval for
+   37 of 45). Foreign block, paper against ours: the foreign price slope `kappa_star` 3.79 against 0.50; the foreign inflation
+   shock's size 0.20 against 0.33; the trend growth shock's size `sd_mu` 0.15 against 0.32; `rho_xi_star` 0.98 against 0.95
+   (the paper's 0.98 is outside its own printed interval, 0.93 to 0.97: a misprint); `rho_r_star` 0.93 against 0.96;
+   `rho_e_star` 0.33 against 0.21; `rho_deltay_star` 0.13 against 0.20; `sd_p_star_z` 5.70 against 5.11. Domestic block: the
+   public demand shock's size `sd_g` 2.20 against 1.73; the non-traded price slope 0.28 against 0.09; the policy response to
+   output growth 0.05 against 0.01 and to output 0.12 against 0.21; the non-traded price shock's size 0.22 against 0.27. The
+   first three are 4 to 12 of our standard deviations away, the rest 1.5 to 3. Tested, each with a converged run of the
+   default sampler or a direct check (all in scratch, 2026-12-01 and 02): (a) the paper's second stage, the 14 foreign
+   parameters held at its printed means: the same five domestic exceptions, with the same values (26 of 31 inside), so they
+   are not a knock-on from the foreign block; (b) the paper's first stage, the foreign block on the four foreign series alone:
+   8 of 14 still outside, `kappa_star` 0.42 (10% to 90%: 0.13 to 0.80), so estimating in two stages against jointly does not
+   explain the foreign exceptions; (c) the foreign price equation against the paper's (36) and (A34): identical, with the
+   division by 100; (d) the base model on the housing paper's data sheet (the same team's, a later vintage, 1992Q2 to 2013Q4,
+   each measurement error again 10% of its series' variance): worse, 27 of 45 inside, because that sheet's series are not the
+   paper's either (its foreign inflation is far smoother than ours, correlation 0.27 with ours, and its public demand growth
+   has a spread of 1.59 against our 2.44, correlation 0.28); there `kappa_star` is 0.60, the foreign inflation shock 0.06 and
+   `sd_g` 1.16, so the estimates move by several standard deviations with the data; (e) the national accounts as released in
+   March 2014 against the June 2026 release we use: public demand growth, built as the paper's Appendix B says, has the same
+   spread in both (2.44 and 2.47) though the two correlate only 0.58 quarter by quarter, so revisions do not obviously explain
+   `sd_g`: the paper's 2.20 with its persistence of 0.35 implies a series with a spread near 2.8. Not ruled out: the paper's
+   data (trading partners' GDP and its G7 inflation are not public; ours are G7 GDP and a consumer price index that is not
+   seasonally adjusted); a difference between the paper's code and its printed equations (the appendix leaves equations out,
+   and public demand's measurement equation is ours). To settle: the paper's data or code from its authors; failing that, the
+   foreign series rebuilt closer to the paper's. The edit lists of runs (a), (b) and (d) are not in the repository: (a) fixes
+   the 14 parameters of the paper's Table 3 at its means; (b) removes the 13 domestic series and fixes the Table 4 parameters
+   at its means; (d) is the housing demonstration's data manifest with the sample cut at 2013Q4.
+
+9. **The sampler says nothing when its trajectories leave the region where the model can be solved (found 2026-12-01, on the
+   base model; to take with items 2, 4, 5 and 6).** In every run of the base model that sampled the policy rule, about 1 draw
+   in 9 to 1 in 5 was flagged as a divergence (264 of 2,400 jointly; 392 of 3,600 with the foreign block fixed; 494 of 2,400
+   on the housing paper's data sheet), and the run reported "converged" with no finding. Followed in scratch, on the run with
+   the foreign block fixed: of 200 trajectories of 16 steps from posterior draws, at the sampler's step size, 40 broke, every
+   one at a point where the solver reports many stable solutions, with the policy response to inflation between 0.75 and 0.98
+   (about 1.00 one step earlier, where the model still solved). The posterior reaches that edge (5% of our draws are below
+   1.04; the paper's own 5% bound is 0.99). The run of the foreign block alone, where that response is fixed, had none. A hard
+   edge costs rejected trajectories and should not bias the draws, and each run passed its convergence tests; that there is no
+   bias was not checked against a second sampler, and the joint run's divergences were not followed themselves. To settle:
+   whether the sampler should tell a trajectory that left the solvable region (the density not finite) from one whose energy
+   broke down where the density is finite, and report each; what share of either is a finding; whether to check for bias at an
+   edge with a sampler that does not use trajectories.
 
 Also deferred, recorded elsewhere: the written report on the replication of Read (2022) (PLAN.md, end of stage 1).

@@ -25,7 +25,7 @@ The order is agreed. Which papers to use is not yet confirmed. Everything is bui
 1. **An SVAR from published RBA research.** Candidate: Read (2022), "Estimating the Effects of Monetary Policy in Australia Using Sign-restricted Structural Vector Autoregressions", RBA Research Discussion Paper 2022-09. MATLAB code and data are public. It reports results two ways: under one conventional prior, and as the range of answers across every prior consistent with the restrictions. Reproducing the second needs restrictions with no prior behind them, reported as ranges (README, "When the data cannot decide").
 2. **A simple textbook DSGE.** A small model whose answers are well known, to prove the path from specification through solving to estimation before anything large is attempted. Which textbook model is to be chosen.
 3. **A larger DSGE, as close as public sources allow to what the RBA uses.** Candidates: Rees, Smith & Hall (2015), "A Multi-sector Model of the Australian Economy", RBA Research Discussion Paper 2015-07, and Gibbs, Hambur & Nodari (2018), "DSGE Reno: Adding a Housing Block to a Small Open Economy Model", RBA Research Discussion Paper 2018-04, which adds a housing block to it. The housing model's Dynare code and data are public; its read-me says "All files are available for external release". The base model's code is not public: the RBA's supplementary page for RDP 2015-07 returns "404 Page Not Found", and the University of Sydney model hub offers only the housing version (checked 2026-11-26). But the base paper prints the whole log-linearised model (Appendix A, equations A1 to A61), its calibration (Table 1), its estimation results (Tables 3 and 4) and its data definitions (Appendix B). So the base side is rebuilt from the paper and matched approximately, because the data have been revised since; the housing side can be matched exactly. The RBA now calls its DSGE model DINGO; no public paper documenting it under that name was found, but a 2026 RBA paper (RDP 2026-02) still runs its DSGE exercises on the RDP 2018-04 model.
-4. **A block estimated from data on individual households or firms.** One block (for example, how household spending or firm investment responds to interest rates) is estimated from microdata and then plugged into one of the earlier models behind the same interface. Synthetic or public data is enough: the point is to show what can be done, not to build the right component. Which block, which data and which model it plugs into are to be chosen. The README's caution about learned blocks applies.
+4. **A block estimated from data on individual households or firms (set aside 2026-12-01: for later, not on the main path).** One block (for example, how household spending or firm investment responds to interest rates) is estimated from microdata and then plugged into one of the earlier models behind the same interface. Synthetic or public data is enough: the point is to show what can be done, not to build the right component. Which block, which data and which model it plugs into are to be chosen. The README's caution about learned blocks applies.
 5. **MARTIN, the RBA's macroeconometric model.** Ballantyne and others (2019), "MARTIN Has Its Place: A Macroeconometric Model of the Australian Economy", RBA Research Discussion Paper 2019-07. This is a third family of model: a large system of equations, mostly looking backward, with the estimated ones fitted one at a time by least squares. Start with a handful of core equations and expand from there. What the public material allows (checked 2026-11-26):
    - The online appendix prints every equation, around 140 of them. About 50 carry estimated coefficients, each with standard errors and its sample period (the paper itself counts "over 30" behavioural equations). So the model can be written down with the published values without re-estimating anything.
    - The public files are an EViews workfile holding the model and data, and EViews programs that run five scenarios, the first being a rise of one percentage point in the cash rate held for a year. They are released "for academic and personal use only". They can be used to check against, but not copied into this repository.
@@ -138,6 +138,8 @@ Import rules, checked automatically: `numerics` and `dist` import nothing else o
 
 Each stage lists the *general* capabilities it adds. A demonstration is accepted when its replication test passes and every new capability has its second, different-family test.
 
+**Order (agreed 2026-12-01).** After stage 4 comes stage 6, then stage 7: the microdata demonstration (stage 5) is off the main path, kept for later. The general approach to sampling and estimation (parked items 2, 4, 5, 6 and 9: the default sampler, the optimisation methods, the peak search, the review of 2026-11-30) is taken up after the demonstrations, not before; until then they run on the defaults of decisions 79 to 83.
+
 ### Stage 0: foundations, before any demonstration
 
 Four toy models go through **one** code path, so that the building blocks cannot shape themselves around SVARs:
@@ -208,7 +210,7 @@ Run first, before building: compare the base model's printed equations (RDP 2015
 
 Accepted when: both published models are reproduced and the step from one to the other is a list of edits.
 
-**Status (2026-11-28): the gate has been run, the housing model imported and then written by hand as blocks; RSH and the edit list from it are next.**
+**Status (2026-12-02): both models are written as blocks and estimated, and the step between them is two lists of edits. The housing model is reproduced; the base model is compared with its paper and not reproduced (decision 84). Not yet written: the slow test of the housing model's posterior against the authors' chains.**
 - The gate (`docs/design/stage4-gate.md`): of the base paper's 45 printed model equations, 24 are unchanged in the housing
   model's code, 2 differ only by misprints in the paper, 6 gain housing terms, 11 changed for reasons that have nothing to do
   with housing, and 3 changed only in ways that do nothing at the published values. The 11 are revisions of the base that came
@@ -248,24 +250,41 @@ Accepted when: both published models are reproduced and the step from one to the
   size of 400. With that default the housing model's mutatis version converged in 2 h 40 min on this machine (8 chains on 4
   cores; 27 min of it the peak search, 71 min warm-up, 62 min sampling): 2,400 draws, R-hat at most 1.009, smallest bulk
   effective sample size 2,070, no divergences, 13 to 16 gradients a draw throughout. Its posterior is not the authors'
-  (parked item 7). Not yet done: the sampler benchmark suites rerun with these changes. Still to do:
-  the base model's estimation (parked item 3; at the housing model's mode one likelihood takes 0.15 s and its gradient 0.55 s on
-  this machine's 8 CPUs).
+  (parked item 7). Not yet done: the sampler benchmark suites rerun with these changes (left for the sampling discussion).
+  The base model's estimation: done 2026-12-01, below.
+- Agreed 2026-12-01, what "reproduced" means for the two models. The base model (its code is not public; our data have
+  substitutes and ten more years of revisions, decision 74): each posterior mean the paper prints (its Tables 3 and 4) lies
+  inside our central 80% interval, and every exception is listed and explained; the criterion was fixed before the model was
+  first estimated. The housing model: the comparison with the authors' posterior uses the reproduction (their long-run
+  values); the mutatis version's different answer is reported beside it as a finding (parked item 7).
+- Done 2026-12-01 and 02: the base model estimated and compared with its paper. Jointly, on our reassembled data, the default
+  sampler converged in 51 minutes (45 unknowns; 2,400 draws, R-hat at most 1.009, smallest bulk effective sample size 743): 32
+  of the paper's 45 printed posterior means are inside our central 80% interval, 13 outside (8 in the foreign block, 5 in the
+  domestic). The exceptions are listed in parked item 8 but not explained: three more runs and two checks ruled out estimation
+  in two stages against jointly (both ways), the foreign price equation's transcription, and the size of revisions to public
+  demand, and the same team's later data sheet gave different estimates again; what is left is the paper's own data or code,
+  which are not public. So the criterion above is not met, and by decision 84 the base model is recorded as estimated and
+  compared, not reproduced: stage 4's "reproduced" rests on the housing model, whose reproduction matches the authors' stored
+  chains parameter by parameter (parked item 7), and the base model is the start of the edit path. Between 1 draw in 9 and 1
+  in 5 of these runs was flagged as a divergence without the sampler saying so: trajectories reaching the edge where the
+  policy rule responds too weakly to inflation for the model to have one stable solution (parked item 9).
 - Found while starting on the calibration (`docs/design/stage4-gate.md`, Section 6.3): the housing model's steady-state system
   has no exact solution. Its 38 equations have 37 effective unknowns, and the authors' stored values are their solver's
   least-squares compromise, which misses the housing sector's conditions by large relative amounts. Solving it exactly needs a
   modelling choice (the only one-parameter fix found moves the housing-utility weight from 0.3 to 0.108 and lowers the
   log-likelihood at the published mode by 94). Settled in discussion: option (a), above.
 
-### Stage 5: a block estimated from microdata (demonstration 4)
+### Stage 5: a block estimated from microdata (demonstration 4): for later, not on the main path
 
-Adds: *isolate*; data links to data on individual households or firms; posting estimates back as priors; the registry of named JAX blocks.
+Set aside 2026-12-01. *Isolate* and posting estimates back as priors, which this stage was to build, are needed by MARTIN and move to stage 6.
 
-Second-consumer test: *isolate* applied to a block of the textbook DSGE.
+Adds, when it is taken up: data links to data on individual households or firms; the registry of named JAX blocks.
 
 ### Stage 6: MARTIN, core equations (demonstration 5)
 
-Adds: a nonlinear step that needs a solve within each period; ordering a large set of equations; scenarios with variables held at given values; starting conditions for data that trend.
+Adds: *isolate*; posting estimates back as priors; a nonlinear step that needs a solve within each period; ordering a large set of equations; scenarios with variables held at given values; starting conditions for data that trend.
+
+Second-consumer test: *isolate* applied to a block of the textbook DSGE.
 
 Accepted when: the chosen core equations, re-estimated through *isolate*, match the published coefficients where public data allow, and the published response to a cash-rate rise is matched approximately (exactly is not possible from public sources; see PLAN.md).
 
