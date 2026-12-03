@@ -210,7 +210,7 @@ Run first, before building: compare the base model's printed equations (RDP 2015
 
 Accepted when: both published models are reproduced and the step from one to the other is a list of edits.
 
-**Status (2026-12-02): both models are written as blocks and estimated, and the step between them is two lists of edits. The housing model is reproduced; the base model is compared with its paper and not reproduced (decision 84). Not yet written: the slow test of the housing model's posterior against the authors' chains.**
+**Status (2026-12-03): closed. Both models are written as blocks and estimated, and the step between them is two lists of edits. The housing model is reproduced: its posterior density equals Dynare's at the authors' own draws, which is what its slow test asserts (decision 85). The base model is compared with its paper and not reproduced (decision 84). The end-of-stage report is the last item below.**
 - The gate (`docs/design/stage4-gate.md`): of the base paper's 45 printed model equations, 24 are unchanged in the housing
   model's code, 2 differ only by misprints in the paper, 6 gain housing terms, 11 changed for reasons that have nothing to do
   with housing, and 3 changed only in ways that do nothing at the published values. The 11 are revisions of the base that came
@@ -268,11 +268,62 @@ Accepted when: both published models are reproduced and the step from one to the
   chains parameter by parameter (parked item 7), and the base model is the start of the edit path. Between 1 draw in 9 and 1
   in 5 of these runs was flagged as a divergence without the sampler saying so: trajectories reaching the edge where the
   policy rule responds too weakly to inflation for the model to have one stable solution (parked item 9).
+- Done 2026-12-02: the reproduction estimated with the default sampler and compared with the authors' stored chains
+  (`test_the_reproductions_posterior_agrees_with_the_authors_chains`, slow; the rule is stage 2's, now shared as
+  `tests/helpers.assert_posterior_matches`: every mean and standard deviation within 5 standard errors of the difference; the
+  authors' side is `reference/posterior.csv`). The run converged in 3 h 14 min (25 min of it the peak search): 3,600 draws,
+  R-hat at most 1.005, smallest bulk effective sample size 1,799, 1 divergence. 55 of the 58 parameters pass; 3 fail, all on
+  the standard deviation: `rho_a[m]` (0.100 against the authors' 0.029), `sd_a[m]` (0.225 against 0.161) and
+  `housing_shocks.sd_xi_house` (0.817 against 0.561). So the test fails as written. What was checked afterwards:
+  - The density is the same function. Our log prior plus log likelihood equals the log posterior Dynare stored beside each
+    draw, at 620 of the authors' draws (every 200th, and the 40 most extreme in each of `rho_a[m]`, `sd_xi_house` and `b`),
+    to 2e-10.
+  - The difference is where the chains went. 2.5% of our draws have `rho_a[m]` below 0.7 (lowest 0.04; all 8 chains go
+    there, 57 visits in all, each a few draws long; `sd_a[m]` is about twice as large there); none of the authors' 100,000
+    draws does (lowest 0.78). From the median up the two sets of quantiles agree to 0.001. Those draws are ordinary ones: their
+    log posterior is about 6 below the other draws' median, inside the range both sets of chains cover.
+  - The authors' chains move slowly: 0.0024 a draw in `rho_a[m]` (ours 0.10), autocorrelation still 0.4 to 0.7 after 200
+    draws, 113 effective draws of 50,000 kept for this parameter.
+  - Not done: random-walk Metropolis with the authors' settings run on our density, which would show directly whether such
+    chains stay out of that region for 50,000 draws.
+  So the authors' chains probably under-sample the tails of these three parameters (moderate to high confidence), and a test
+  that asks our chains to equal theirs should then fail. Its tolerance is not widened. Decided 2026-12-03 (decision 85): the
+  test asserts the density comparison, which is exact
+  (`test_the_reproductions_posterior_density_equals_dynares_at_the_authors_draws`), and the long run prints the chain
+  comparison with no pass mark (`test_the_reproduction_estimated_beside_the_authors_chains`).
 - Found while starting on the calibration (`docs/design/stage4-gate.md`, Section 6.3): the housing model's steady-state system
   has no exact solution. Its 38 equations have 37 effective unknowns, and the authors' stored values are their solver's
   least-squares compromise, which misses the housing sector's conditions by large relative amounts. Solving it exactly needs a
   modelling choice (the only one-parameter fix found moves the housing-utility weight from 0.3 to 0.108 and lowers the
   log-likelihood at the published mode by 94). Settled in discussion: option (a), above.
+- **End-of-stage report (2026-12-02).**
+  - Against the acceptance condition ("both published models are reproduced and the step from one to the other is a list of
+    edits"): the step is two lists of edits, and applying them to the base model gives the housing model's file exactly
+    (decision 71). The housing model's reproduction has Dynare's likelihood and prior at the published mode and Dynare's
+    posterior density at more than 600 of the authors' draws; its sampled posterior differs from the authors' chains in the
+    tails of 3 of 58 parameters, which is recorded as a finding about their chains (decision 85). The base model is not
+    reproduced (decision 84). So the condition is met for the edits and for the housing model, and not met for the base model.
+  - Added for the stage: Dynare files imported as published, with includes, local definitions, estimated shock sizes, values
+    computed in other files, and parameter values read from a stored results file (decision 54); a replacement block that
+    reads different inputs (64); long-run blocks, whose outputs are parameters solved again at every draw (65, 69), which is
+    also the steady state at realistic size that stage 2 left to do; long-run observations (72), in place of the "priors on
+    behaviour" this stage first listed; data manifests that assemble a dataset from several public sources (74); worker
+    processes and programs sized to the machine's memory (75 to 77); the sampler's time limit, warm-up, starting points,
+    search budget and convergence standard (78 to 83).
+  - Listed for the stage and not added: a cache of compiled models (decided against, 73). Missing data needed nothing new: the
+    Kalman filter's handling from stage 0 carried the housing data's 88 missing entries.
+  - Second consumers: the import features on small Dynare files written for the test and on the real business cycle model
+    (`tests/io/test_dynare.py`); a replacement reading different inputs on the sectors toy and the forward-looking toy
+    (`tests/spec/test_edits_and_diff.py`); long-run blocks on the growth model with targets, against its closed form
+    (`tests/solve/test_long_run.py`); long-run observations on that growth model and on the two-variable VAR
+    (`tests/infer/test_long_run_observations.py`); manifests on made-up files in the layouts agencies publish
+    (`tests/measure/test_data.py`: no second model, since a manifest does not see the model); the sampler and memory changes on
+    targets with known answers (`tests/infer/test_mcmc.py`).
+  - Special cases: one, and outside the package. The reproduction puts the authors' stored long-run values in place of the
+    housing model's long-run blocks, inside its test (decision 67). The base model's data use substitutes for series that are
+    not public (decision 74), which is a property of the data manifest, not code.
+  - Left open by the stage: why the mutatis version's posterior is not the reproduction's (parked item 7); the base model's 13 unexplained differences (parked item 8); the sampler's silence when
+    trajectories leave the solvable region (parked item 9); the sampler benchmark suites, not rerun since decisions 79 to 83.
 
 ### Stage 5: a block estimated from microdata (demonstration 4): for later, not on the main path
 
@@ -280,13 +331,19 @@ Set aside 2026-12-01. *Isolate* and posting estimates back as priors, which this
 
 Adds, when it is taken up: data links to data on individual households or firms; the registry of named JAX blocks.
 
-### Stage 6: MARTIN, core equations (demonstration 5)
+### Stage 6: MARTIN (demonstration 5)
 
-Adds: *isolate*; posting estimates back as priors; a nonlinear step that needs a solve within each period; ordering a large set of equations; scenarios with variables held at given values; starting conditions for data that trend.
+Adds: a reader for EViews workfiles, so that a data manifest can name the RBA's public workfile (decision 86); the likelihood computed block by block, each block's inputs read from the data as given, with a block's own sample (decisions 87 and 89), and *isolate* for looking at one block; a step-forward model that is not linear, solved within each period (the whole period's equations at once by Newton's method with exact derivatives; ordering the equations is a speed-up left until it is needed); scenarios (variables held on paths relative to a baseline, and the shocks that adjust), defined once through the step every solved model has; a response that starts from a date in the data; posterior draws carried through to the response; posting estimates back as priors, as a separate optional tool.
 
-Second-consumer test: *isolate* applied to a block of the textbook DSGE.
+Second consumers: the block-by-block likelihood on the two-variable VAR, the error-correction toy and decision 44's chains of blocks, where it must equal the joint likelihood (done); the nonlinear step on a linear toy, where it must equal the existing solve; scenarios on the SVAR and DSGE toys; *isolate* on a block of the textbook DSGE.
 
-Accepted when: the chosen core equations, re-estimated through *isolate*, match the published coefficients where public data allow, and the published response to a cash-rate rise is matched approximately (exactly is not possible from public sources; see PLAN.md).
+Accepted when (decision 88, fixed before anything was run, part (1) amended 2026-12-03 after the first equation): (1) at the workfile's data every identity holds; (2) for the least-squares equations that use no simulated series, our posterior peak under flat priors equals the printed coefficients to the printed digits, every exception listed; the printed regression statistics (standard error of regression, R-squared, Durbin-Watson) are reported beside ours with no pass mark; (3) the response to a rise in the cash rate, computed as the public program does, is reported beside the paper's published graph data, with no pass mark. The model is written whole, in steps: the four-block excerpt, the core, then every equation.
+
+**Status (2026-12-03): started.**
+- Built: the workfile reader (`mutatis/measure/workfile.py`; all 650 series of the public file read, the cash rate 1.5 through 2017Q1 to 2018Q2), usable from a manifest alone or among several sources; a block's own sample in the specification; the block-by-block likelihood as the route `by_block` (decision 89), with its second consumers.
+- First check, in scratch, not yet a demonstration or a test: the household consumption equation (appendix equation (8)) as one block on the workfile's data over its printed sample, 1989Q1 to 2018Q2, its likelihood maximised from a neutral start. With the workfile's own dummy series all 7 printed coefficients are reproduced to the printed digits, and R-squared is 0.320 against the printed 0.32. Two things do not match. The appendix prints the dummy as "t < 2008Q2"; the workfile's series is zero from 2008Q1, and with the dummy as printed 4 of the 7 coefficients differ in the printed digits. And the standard error of regression is 0.0047 against the printed 0.006 (the dependent variable's own standard deviation over the sample is 0.0056); the Durbin-Watson statistic is 2.178 against 2.17. Our coefficients differ from the full-precision ones stored in the workfile's model in the third or fourth digit, so the stored ones were estimated on slightly different data.
+- Amendment to the criterion, agreed 2026-12-03: the appendix prints coefficients to two decimals, so a standard error of regression cannot be checked "at the published coefficients" (rounding the constant alone moves the residuals by as much as their spread), and for this equation it does not match at our own estimates either. Part (1) is for identities only, and the printed regression statistics are reported beside ours, not asserted.
+- Not built yet: finding the peak under flat priors when an equation is not linear in its coefficients (no method applies: the exact formula refuses, the samplers need priors they can draw from); estimating blocks that share no parameters separately, which the product form allows; the joint counterpart of `by_block` for a model that is not linear; one-step-ahead predictions on this route; the nonlinear step, scenarios, responses from a date; the demonstration folder and the model itself.
 
 ### Stage 7: the flagship
 

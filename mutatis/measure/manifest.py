@@ -6,7 +6,7 @@ A manifest is a small YAML file. With one source file:
       url: https://.../replication-files.zip
       sha256: <checksum of the downloaded file>
       member: data.xlsx          # the file inside a zip; omit for a plain file
-      sheet: Data                # for a spreadsheet; omit for CSV
+      sheet: Data                # for a spreadsheet; omit for CSV and for an EViews workfile (.wf1: every series in it)
       date_column: Date
       first_date: 1983Q1         # for a CSV file with no date column: its rows are consecutive quarters from this one
       date_column: ""            # (a date column with an empty heading)
@@ -32,6 +32,10 @@ Or with several sources, each a table as statistical agencies publish them, and 
         long: {key: REF_AREA, date: TIME_PERIOD, value: OBS_VALUE}   # one row per series and date (SDMX services)
         quarterly: mean
         columns: {us_rate: US, japan_rate: JP}                       # the key column's values name the series
+      - url: https://.../files.zip
+        sha256: <checksum>
+        member: model.wf1        # an EViews workfile: its series, by name in lower case (mutatis.measure.workfile)
+        columns: {cash_rate: ncr}
     series:
       gdp_growth: 100 * d(log(gdp))     # expressions in the short names (see mutatis.measure.data.evaluate_series)
 
@@ -52,6 +56,7 @@ import numpy as np
 import yaml
 
 from mutatis.measure.data import DataError, Dataset, evaluate_series, quarters
+from mutatis.measure.workfile import read_workfile
 
 
 def cache_folder() -> Path:
@@ -80,7 +85,9 @@ def load_manifest(path: str | Path) -> Dataset:
     else:
         source = manifest["source"]
         raw, name = _download(source)
-        if name.lower().endswith((".xlsx", ".xlsm")):
+        if name.lower().endswith(".wf1"):
+            dataset = read_workfile(raw)
+        elif name.lower().endswith((".xlsx", ".xlsm")):
             dataset = Dataset.read_excel(io.BytesIO(raw), source["sheet"], source.get("date_column", "date"))
         else:
             scratch = cache_folder() / (hashlib.sha256(raw).hexdigest() + ".csv")
@@ -115,12 +122,13 @@ def _assemble(manifest: dict) -> Dataset:
         if unknown:
             raise DataError(f"source {source.get('url')}: unknown key(s) {sorted(unknown)}; allowed: {sorted(_SOURCE_KEYS)}")
         raw, name = _download(source)
-        rows = _rows(raw, name, source.get("sheet"))
-        if "long" in source:
+        if name.lower().endswith(".wf1"):
+            table = read_workfile(raw)
+        elif "long" in source:
             long = source["long"]
-            table = Dataset.read_long(rows, long["key"], long["date"], long["value"], source.get("quarterly"))
+            table = Dataset.read_long(_rows(raw, name, source.get("sheet")), long["key"], long["date"], long["value"], source.get("quarterly"))
         else:
-            table = Dataset.read_table(rows, source.get("header_row"), source.get("quarterly"))
+            table = Dataset.read_table(_rows(raw, name, source.get("sheet")), source.get("header_row"), source.get("quarterly"))
         for short, heading in source["columns"].items():
             if short in columns:
                 raise DataError(f"two sources give a column named {short!r}")

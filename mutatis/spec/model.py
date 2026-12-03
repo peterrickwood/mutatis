@@ -73,6 +73,8 @@ class Block:
     over: tuple[str, str] | None = None    # a template: (index name, set name), one instance per element of the set
     overrides: dict[str, "Block"] = field(default_factory=dict)  # template instances replaced by a block of their own
     long_run: bool = False                 # a long-run block: holds in the long run; its outputs are parameters (see above)
+    sample: tuple[str | None, str | None] | None = None   # (first, last) quarter of the block's own estimation sample: used only
+    #                                                        when the likelihood is computed block by block (decision 89)
 
     def __post_init__(self):
         for name in ("inputs", "outputs", "equations"):
@@ -81,8 +83,12 @@ class Block:
             object.__setattr__(self, "over", tuple(self.over))
         if self.code is not None and self.equations:
             raise ValueError("a block has either equations or code, not both")
-        if self.long_run and (self.shocks or self.initial or self.code is not None):
-            raise ValueError("a long-run block has no shocks, initial values or code")
+        if self.long_run and (self.shocks or self.initial or self.code is not None or self.sample is not None):
+            raise ValueError("a long-run block has no shocks, initial values, code or sample")
+        if self.sample is not None:
+            object.__setattr__(self, "sample", tuple(self.sample))
+            if len(self.sample) != 2 or any(q is not None and not re.fullmatch(r"\d{4}Q[1-4]", str(q)) for q in self.sample) or self.sample == (None, None):
+                raise ValueError(f"a block's sample is a first and a last quarter, such as 1993Q1 (either may be left out), not {self.sample!r}")
 
 
 @dataclass(frozen=True)

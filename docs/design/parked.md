@@ -202,7 +202,11 @@ together after the demonstrations are done, not before.
    manufacturing's measurement error (fixed at 0.354 by the authors) given a prior, to see whether its technology shock
    shrinks back, which would say the shock was absorbing noise in that series. To settle: which answer the data support and
    why exact long-run values move it; whether the stage-4 comparison with the published posterior should use the reproduction;
-   whether the authors' own posterior has a second peak.
+   whether the authors' own posterior has a second peak. Added 2026-12-03 (decision 85): the reproduction's full run, compared
+   with the authors' chains, differs in the tails of three parameters (`rho_a[m]`, `sd_a[m]`, `sd_xi_house`) and nowhere else,
+   and its density equals Dynare's at their draws: the thin tail above is real (2.5% of draws below 0.7) and their
+   chains do not reach it. Whether it holds a peak of its own was not checked: the search's first climbs ended twice at a
+   point 5 below the main peak, which its valley test joined to the main peak.
 
 8. **The base model's posterior differs from its paper's for 13 of 45 parameters, cause not established (found 2026-12-01;
    recorded as not reproduced, decision 84).** Estimated jointly on our reassembled data, 13 of the 45 posterior means the

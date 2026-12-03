@@ -19,6 +19,7 @@ import pytest
 from mutatis.measure.manifest import load_manifest
 from mutatis.spec.yaml_io import load_model
 from mutatis.versions.pipeline import prepare
+from tests.helpers import assert_posterior_matches
 
 pytestmark = pytest.mark.slow
 DEMO = Path(__file__).resolve().parents[1] / "demos" / "herbst_schorfheide2016"
@@ -117,12 +118,5 @@ def test_posterior_agrees_with_the_authors_sampler(problem):
     params = jax.vmap(problem.parameters)(jnp.asarray(posterior.particles))
     ours_ess = float(d["min_ess"])
     print(f"\n   our run: {d['seconds'] if 'seconds' in d else ''} s, smallest effective sample size {ours_ess:.0f}, rungs {d['rungs']}")
-    with open(DEMO / "reference" / "posterior.csv") as handle:
-        for row in csv.DictReader(handle):
-            x = np.asarray(params[row["parameter"]], dtype=float)
-            mean, sd, ess = float(row["mean"]), float(row["sd"]), float(row["effective_draws"])
-            se_mean = np.hypot(x.std() / np.sqrt(ours_ess), sd / np.sqrt(ess))
-            se_sd = np.hypot(x.std() / np.sqrt(2 * ours_ess), sd / np.sqrt(2 * ess))
-            print(f"   {row['parameter']:20s} mean {x.mean():8.4f} against {mean:8.4f} ({(x.mean() - mean) / se_mean:+5.2f} se); "
-                  f"sd {x.std():7.4f} against {sd:7.4f} ({(x.std() - sd) / se_sd:+5.2f} se)")
-            assert abs(x.mean() - mean) < 5 * se_mean and abs(x.std() - sd) < 5 * se_sd, row["parameter"]
+    ours = {name: (float(np.mean(x)), float(np.std(x))) for name, x in params.items() if np.ndim(x) == 1}
+    assert_posterior_matches(ours, ours_ess, DEMO / "reference" / "posterior.csv")

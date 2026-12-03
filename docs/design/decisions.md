@@ -1083,3 +1083,86 @@ against the paper's Table 2 (decisions 68 and 70). Alternatives: ask the authors
 settle it in one run (still open to anyone who can); rebuild the foreign series closer to the paper's (seasonally adjusted G7
 inflation, trading partners' GDP), costly and no help with the domestic exceptions; widen the criterion until it passes (not
 taken: a tolerance is not loosened to make a comparison pass).
+
+**85. The housing reproduction's test asserts that the posterior density equals Dynare's at the authors' draws; the
+comparison of our chains with theirs is printed with no pass mark (2026-12-03; chosen by Peter).** The test first written
+(every parameter's mean and standard deviation within 5 standard errors of the authors' stored chains, the rule of stage 2)
+failed for 3 of 58 parameters, all on the standard deviation: `rho_a[m]` 0.100 against 0.029, `sd_a[m]` 0.225 against 0.161,
+`housing_shocks.sd_xi_house` 0.817 against 0.561 (default sampler, 3,600 draws, R-hat at most 1.005, smallest bulk effective
+sample size 1,799). The two posteriors are the same function: our log prior plus log likelihood equals the log posterior
+Dynare stored beside each draw, at more than 600 of the authors' draws including the furthest out, to about 1e-9 in 5,000.
+The chains differ in where they went: 2.5% of our draws have `rho_a[m]` below 0.7 (all 8 chains, 57 visits, down to 0.04, at
+ordinary log-posterior levels); none of the authors' 100,000 draws does (lowest 0.78), and their chains move 0.0024 a draw in
+that parameter against our 0.10, with 113 effective draws of 50,000. So the authors' chains probably under-sample the tails of
+these three parameters (moderate to high confidence; not shown directly, which would take a random-walk Metropolis run at
+their settings on our density). A test asking our chains to equal theirs should then fail, and its tolerance is not widened.
+The exact statement, same density wherever their chains went, is deterministic and is what "reproduced" means for the housing
+model; the chain comparison stays as a report beside the long run, which asserts only convergence. This qualifies the
+sentence in decision 84 and parked item 7 that our posterior "matches their stored chains parameter by parameter": it does
+for 55 of 58, and for the centre of the other three. Alternatives: keep the chain comparison as a known failure (a failing
+test nobody can make pass); run the direct experiment first (several hours of machine time, scratch code; still open).
+
+**86. MARTIN's data are read from the RBA's public workfile, downloaded into the cache (2026-12-03; agreed by Peter).** The
+public workfile that accompanies RDP 2019-07 holds the series the published equations were estimated on (about twenty of them
+replaced by simulated series in the public version). Its read-me allows "academic and personal use only", which this is. A
+data manifest names the file's address and checksum, as for every other demonstration, and nothing from the file is stored in
+the repository: no series, no equation text, no code. Reading it needs a reader for EViews workfiles (built:
+`mutatis/measure/workfile.py`, beside the spreadsheet and CSV readers that manifests already use). Why: the
+base model of stage 4 showed what data reassembled from today's public sources cost (13 differences that could not be
+explained, decision 84); here the estimation data themselves are public. Alternative: reassemble from ABS and RBA sources
+(rejected for that reason).
+
+**87. Estimating equation by equation is a setting of the whole model's likelihood, not fifty separate models (2026-12-03;
+agreed by Peter "for now").** With the setting on, each block's part of the likelihood is computed with the block's inputs
+read from the data as given, and the whole model's likelihood is the product of the blocks' parts: one posterior for the whole
+model, so responses, comparison and the inspector see an ordinary posterior. With it off the likelihood is the joint one,
+which accounts for equations that determine each other within a period. A parameter used by two blocks belongs, under the
+setting, to the block that estimates it; the other takes it as given. *Isolate* as PLAN.md describes it (cut a block out at
+its ports and feed its inputs from data, giving a small model) stays, as a way to look at one block and for a block that has
+no inputs from the rest; posting estimates back as priors stays a separate, optional tool. Why: every model of this kind is
+estimated equation by equation, and the comparison this project exists for is then one switch (the same model estimated the
+published way and jointly). How it sits in the posterior-problem contract is to be worked out and brought back if a contract
+has to change (PLAN.md, rule 5). Alternative: a transformation that makes one small model per block, estimates each and posts
+the estimates back (what PLAN.md first described; fifty results to assemble by hand, and no joint counterpart).
+
+**88. MARTIN is written whole, in steps, from the public appendix; what "reproduced" means is fixed before anything is run
+(2026-12-03; agreed by Peter).** Steps: the four-block excerpt of the specification sketches, then the core, then every
+equation; a block not yet written is held on its data path. Equations that cannot be re-estimated from the public file (those
+using simulated series, the one estimated by two-stage least squares, those estimated with a Kalman filter) take their
+published coefficients at first. The criterion has three parts. (1) Exact, no estimation: at the published coefficients and
+the workfile's data every identity holds, and each estimated equation's residuals have the standard error of regression the
+appendix prints. (2) Re-estimation: for the least-squares equations that use no simulated series, our posterior peak under
+flat priors equals the printed coefficients to the printed digits, every exception listed; printed standard errors are not
+part of the criterion, since the workfile's estimates use robust standard errors. (3) The response to a rise in the cash
+rate, computed as the public program does, is compared with the paper's published graph data and reported with no pass mark,
+because the read-me says the public version will not reproduce the paper exactly. Alternative: a fixed core subset
+(PLAN.md's first wording, "core equations"; kept as the second step, not the end). Amended 2026-12-03 (agreed by Peter), after
+the first equation was estimated in scratch and before any test was written: part (1) is for identities only, and the printed
+regression statistics (standard error of regression, R-squared, Durbin-Watson) are reported beside ours with no pass mark.
+Why: the appendix prints coefficients to two decimals, so residuals "at the published coefficients" are not the published
+residuals (rounding the consumption equation's constant alone moves them by as much as their spread); and for that equation
+the printed standard error of regression (0.006) is not ours (0.0047) even at our own estimates, which reproduce all seven
+printed coefficients and the printed R-squared.
+
+**89. The block-by-block likelihood is a fourth route, `by_block`; a block may give its own sample (2026-12-03; how decision 87
+was built, the first part).** `mutatis.infer.at_data` extends what the exact regression formula already did (decision 44:
+each block's errors read from its own equations at the data) to any equations and any priors. Each block's part is the log
+density of its shocks, read from its equations with every value taken from the data, plus the log of the change of variables
+from those shocks to the block's own outputs; the likelihood is the sum of the parts. Nothing is solved, so the equations
+need not be straight lines in their variables (an equation for the change in a logarithm works as written). Neither contract
+changed: the posterior problem has one more way of computing its likelihood, and no solved model is involved. Conditions,
+checked on the model: no expectation terms, no long-run blocks (for now), every variable read from the data, each block with
+as many shocks as equations or none, shocks entering as a straight line, each shock in one block. A block uses the periods in
+which every value its equations need is present; and `sample: {first: 1993Q1, last: 2018Q2}` on a block, new in the
+specification, narrows that to the block's own estimation sample (models of this kind are published with one sample per
+equation). Other routes refuse a model whose blocks give samples. A block without shocks (an identity) adds nothing; how far
+it is from holding at the data is reported (`identity_gaps`), not refused, since taking the data as given is the point.
+Checked (`tests/infer/test_at_data.py`): equal to reading the shocks off the whole model for the two-variable VAR and the
+error-correction toy, with equal gradients; equal to the Kalman filter's likelihood for the two chains of blocks of decision
+44 with 40 periods missing in one series; for two equations that determine each other within the period, different from the
+joint likelihood by exactly the periods times log|1 - p q|, the term for how they determine each other; and an equation in
+logs against a hand calculation. Not built yet: the joint counterpart for a model that is not linear (the same shocks, with
+the change of variables taken over all blocks at once), which is the other position of the "one switch" for MARTIN;
+one-step-ahead predictions on this route (the inspector's fit page); a way to find the peak under flat priors when an
+equation is not linear in its coefficients (the exact formula refuses, and the samplers need priors they can draw from).
+Alternative: a transformation producing one small model per block (see decision 87).

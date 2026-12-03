@@ -95,7 +95,7 @@ def _parameters(owner: str | None, a: dict[str, Parameter], b: dict[str, Paramet
 
 
 def _block(name: str, old: Block, new: Block) -> list[e.Edit]:
-    structure = ("inputs", "outputs", "definitions", "initial", "code", "over")
+    structure = ("inputs", "outputs", "definitions", "initial", "code", "over", "sample")
     same_structure = (all(getattr(old, f) == getattr(new, f) for f in structure)
                       and {k: s.shape for k, s in old.shocks.items()} == {k: s.shape for k, s in new.shocks.items()}
                       and len(old.equations) == len(new.equations))

@@ -6,7 +6,7 @@ from mutatis.spec.checks import check
 from mutatis.spec.model import Parameter
 from mutatis.spec.numbers import find_numbers
 from mutatis.spec.yaml_io import SpecError, dump_model, load_model
-from tests.spec.fixtures import MODEL_FILES, toy
+from tests.spec.fixtures import MODEL_FILES, MODELS, toy
 
 
 @pytest.mark.parametrize("path", MODEL_FILES, ids=lambda p: p.stem)
@@ -73,3 +73,20 @@ def test_numbers_written_in_equations_are_found():
     assert [(s.block, s.text) for s in sites] == [("capital", "1")]  # the 1 in (1 - delta); the shift in k[j](-1) is structure, not a size
     sites = find_numbers(toy("error_correction"))
     assert sites == []
+
+
+def test_a_blocks_own_sample_is_read_written_and_compared():
+    """Decision 89: `sample` on a block, the quarters its part of the likelihood uses when the likelihood is computed block by
+    block."""
+    from mutatis.spec.diff import diff
+    from mutatis.spec.edits import apply_edits
+
+    text = (MODELS / "error_correction.yaml").read_text().replace("    outputs: [spend]\n", "    outputs: [spend]\n    sample: {first: 1993Q1, last: 2018Q2}\n")
+    model = load_model(text)
+    assert model.blocks["spending"].sample == ("1993Q1", "2018Q2") and load_model(dump_model(model)) == model
+    assert load_model(text.replace("{first: 1993Q1, last: 2018Q2}", "{last: 2018Q2}")).blocks["spending"].sample == (None, "2018Q2")
+    plain = load_model((MODELS / "error_correction.yaml").read_text())
+    assert apply_edits(plain, diff(plain, model)) == model
+    for wrong in ("{first: 1993}", "{from: 1993Q1}", "1993Q1", "{}"):
+        with pytest.raises(SpecError):
+            load_model(text.replace("{first: 1993Q1, last: 2018Q2}", wrong))

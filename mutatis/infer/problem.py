@@ -30,14 +30,14 @@ from mutatis import _jax_config  # noqa: F401
 from mutatis.compile.distributions import DistributionSpec
 from mutatis.compile.system import System
 from mutatis.dist.domains import Domain, Real
-from mutatis.infer import routes
+from mutatis.infer import at_data, routes
 from mutatis.measure.data import Arranged
 from mutatis.numerics.factor import cholesky_with_jitter
 from mutatis.quantities.expressions import Context, evaluate_quantity
 from mutatis.solve.contract import SolvedModel
 from mutatis.spec.expr import parse_expression, parse_requirement
 
-ROUTES = ("read_off", "kalman", "sample")
+ROUTES = ("read_off", "kalman", "sample", "by_block")
 _SIGN = {">=": 1.0, ">": 1.0, "<=": -1.0, "<": -1.0}
 MAX_PRIOR_TRIES = 10_000   # prior draws tried, one at a time, for one that satisfies the restrictions
 
@@ -94,7 +94,8 @@ class PosteriorProblem:
             if op not in _SIGN:
                 raise ProblemError(f"restriction {name}: only inequalities are supported so far, not {op!r}")
             self.restrictions.append((parse_expression(quantity), _SIGN[op], bound))
-        first = data.start.first if start == "data" else 0
+        first = _first_period(system, data, route, start)
+        self.at_data = at_data.read_at_data(system, data) if route == "by_block" else None
         self.series = {o.series: jnp.asarray(data.observed[first:, i]) for i, o in enumerate(system.observations)}
         self.series.update({name: jnp.asarray(values[first:]) for name, values in data.auxiliary.items()})
         self.gradient_ready = all(u.domain.has_transform for u in layout.unknowns) and not self.no_prior_unknowns
@@ -138,6 +139,10 @@ class PosteriorProblem:
         log_prior = log_det
         for u in self.parameter_unknowns:
             log_prior = log_prior + jnp.sum(u.prior.build(params).log_prob(values[u.name]))
+        if self.route == "by_block":   # nothing is solved: each block's equations are read at the data
+            if self.restrictions:
+                log_prior = jnp.where(jnp.all(self.restriction_values(values) >= 0), log_prior, -jnp.inf)
+            return jnp.where(jnp.isfinite(log_prior), log_prior, -jnp.inf), at_data.log_likelihood(self.system, self.at_data, params)
         solved = self.solve(params)
         if self.route == "sample":
             standard = values["shocks"]
@@ -238,19 +243,33 @@ def choose_route(system: System, data: Arranged) -> str:
                        "shocks as series and a starting state readable from the data (read_off)")
 
 
+def _first_period(system: System, data: Arranged, route: str, start: str) -> int:
+    """The first period of the data that the model explains."""
+    if route == "by_block":
+        return system.presample
+    return data.start.first if start == "data" else 0
+
+
 def build_problem(system: System, solve: Callable[[dict], SolvedModel], data: Arranged, route: str = "auto", start: str = "auto") -> PosteriorProblem:
     route = choose_route(system, data) if route == "auto" else route
     if route not in ROUTES:
         raise ProblemError(f"unknown route {route!r}; known: {ROUTES}")
+    if route == "by_block":   # every block reads its own periods from the data; series may begin at different dates
+        if start not in ("auto", "data"):
+            raise ProblemError("the likelihood computed block by block reads every value from the data: the start is the data")
+        start = "data"
+    elif any(sample is not None for sample in system.block_samples.values()):
+        raise ProblemError(f"blocks {sorted(system.block_samples)} give a sample of their own, which applies only when the likelihood is "
+                           "computed block by block (route by_block)")
     if start == "auto":
         start = "data" if data.start is not None else "model"
-    if start == "data" and data.start is None:
+    if start == "data" and data.start is None and route != "by_block":
         raise ProblemError("the starting state cannot be read from the data: some part of it is not observed exactly")
     if route == "read_off" and start != "data":
         raise ProblemError("reading shocks off the data needs the starting state from the data")
-    first = data.start.first if start == "data" else 0
+    first = _first_period(system, data, route, start)
     observed, outside = jnp.asarray(data.observed[first:]), jnp.asarray(data.outside[first:])
-    start_state = jnp.asarray(data.start.state) if start == "data" else None
+    start_state = jnp.asarray(data.start.state) if start == "data" and data.start is not None else None
 
     fixed, unknowns, offset = {}, [], 0
     for key, info in system.parameters.items():

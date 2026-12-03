@@ -10,7 +10,7 @@ become observation expressions in terms of the current period: observe(now, para
 """
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 
 import jax
 import jax.numpy as jnp
@@ -22,7 +22,7 @@ from mutatis.compile.evaluate import Layout, Slot, Values, evaluate
 from mutatis.compile.expand import CompileError, Scope, expand_differences, inline_definitions, resolve, substitute, unroll, element_node
 from mutatis.compile.expectations import apply_scheme, parse_scheme
 from mutatis.compile.lags import Auxiliary, LagReducer
-from mutatis.compile.symbols import PARAMETER, Ref
+from mutatis.compile.symbols import OUTSIDE, PARAMETER, SHOCK, VARIABLE, Ref
 from mutatis.dist.domains import Domain
 from mutatis.spec.checks import check, instances
 from mutatis.spec.expr import Binary, Call, Expr, Index, Num, Shift, Unary, parse_expression
@@ -102,6 +102,7 @@ class System:
     restrictions: tuple[tuple[str, str, str], ...] = field(default=())   # (name, quantity, requirement), as in the specification
     steady_state: tuple[tuple[str, Expr], ...] = field(default=())         # (variable, its resting value), in the order given
     long_run: "LongRun | None" = None                                       # the long-run blocks, if any (decisions 65, 69)
+    block_samples: dict = field(default_factory=dict)                        # block label -> (first, last) quarter, where a block gives its own
 
     def parameter_shapes(self) -> dict:
         """Every parameter's shape, including those long-run blocks compute, as JAX shape structures."""
@@ -163,9 +164,62 @@ class System:
             start += size
         return {block: np.asarray(r, dtype=int) for block, r in rows.items()}
 
+    def block_residual(self, block: str):
+        """One block's equations alone: a function (now, lag, shocks, outside, params) giving the rows of `residual` that belong
+        to it. For a system without expectation terms."""
+        equations = [e for e in self.equations if e.block == block]
+
+        def residual(now, lag, shocks, outside, params):
+            values = Values(None, now, lag, shocks, outside, params)
+            return jnp.concatenate([jnp.ravel(evaluate(e.expr, self.layout, values)) for e in equations])
+
+        return residual
+
+    def block_uses(self, block: str) -> "BlockUses":
+        """What one block's equations refer to, read from the equations themselves. A reference to one element of a vector
+        counts as a reference to the whole vector."""
+        now, lag, shocks, outside = set(), set(), [], set()
+
+        def walk(expr, lagged):
+            if isinstance(expr, Shift):
+                return walk(expr.base, int(expr.lag.value) < 0)
+            if isinstance(expr, Ref):
+                if expr.kind == VARIABLE:
+                    (lag if lagged else now).update(int(i) for i in self.layout.variables[expr.key].positions.reshape(-1))
+                elif expr.kind == OUTSIDE:
+                    outside.update(int(i) for i in self.layout.outside[expr.key].positions.reshape(-1))
+                elif expr.kind == SHOCK and expr.key not in shocks:
+                    shocks.append(expr.key)
+                return
+            for f in fields(expr):
+                value = getattr(expr, f.name)
+                for child in (value if isinstance(value, tuple) else (value,)):
+                    if isinstance(child, Expr):
+                        walk(child, lagged)
+                    elif isinstance(child, tuple):
+                        for item in child:
+                            if isinstance(item, Expr):
+                                walk(item, lagged)
+
+        for equation in self.equations:
+            if equation.block == block:
+                walk(equation.expr, False)
+        return BlockUses(np.array(sorted(now), dtype=int), np.array(sorted(lag), dtype=int), tuple(shocks), np.array(sorted(outside), dtype=int))
+
     @property
     def n_variables(self) -> int:
         return len(self.variable_labels)
+
+
+@dataclass(frozen=True)
+class BlockUses:
+    """Positions of the current and the previous period's variables, the shocks (by key) and the outside variables that a
+    block's equations refer to."""
+
+    now: np.ndarray
+    lag: np.ndarray
+    shocks: tuple[str, ...]
+    outside: np.ndarray
 
 
 @dataclass(frozen=True)
@@ -197,7 +251,7 @@ def compile_model(model: Model) -> System:
     model_keys = {**{p: p for p in model.parameters}, **{d: d for d in derived_axes}}   # computed parameters are model-level
 
     reducer = LagReducer()
-    equations, shocks, initial, steady = [], {}, {}, []
+    equations, shocks, initial, steady, block_samples = [], {}, {}, [], {}
     long_run_equations, long_run_start = [], []
     derived_slots, derived_labels = _slots(derived_axes, sets)
     for name, block in model.blocks.items():
@@ -222,6 +276,8 @@ def compile_model(model: Model) -> System:
                 else:
                     residual = apply_scheme(expand_differences(residual), scheme, factor)
                     equations.append(EquationInfo(label, reducer.equation(residual), text))
+            if instance.sample is not None or block.sample is not None:
+                block_samples[label] = instance.sample if instance.sample is not None else block.sample
             if block.long_run:
                 for variable, text in instance.steady_state.items():
                     start = resolve(unroll(substitute(parse_expression(text), bindings), sets), scope)
@@ -275,7 +331,7 @@ def compile_model(model: Model) -> System:
                     initial, dict(reducer.auxiliary), any(_has_expectation(e.expr) for e in equations),
                     all(_degree(e.expr) <= 1 for e in equations) and all(_degree(o.expr) <= 1 for o in observations),
                     _presample(reducer.auxiliary), model_variables,
-                    tuple((name, r.quantity, r.require) for name, r in model.restrictions.items()), tuple(steady), long_run)
+                    tuple((name, r.quantity, r.require) for name, r in model.restrictions.items()), tuple(steady), long_run, block_samples)
     _count(system)
     return system
 
@@ -456,19 +512,20 @@ def _has_expectation(expr: Expr) -> bool:
 _INFINITE = 10**6
 
 
-def _degree(expr: Expr) -> int:
-    """The polynomial degree of an expression in the variables, shocks and outside variables; _INFINITE if not a polynomial."""
+def _degree(expr: Expr, constant: tuple[str, ...] = (PARAMETER,)) -> int:
+    """The polynomial degree of an expression in the variables, shocks and outside variables; _INFINITE if not a polynomial.
+    `constant`: the kinds of name that count as constants (by default only parameters)."""
     match expr:
         case Num():
             return 0
         case Ref(kind=kind):
-            return 0 if kind == PARAMETER else 1
+            return 0 if kind in constant else 1
         case Shift(base=base) | Index(base=base):
-            return _degree(base)
+            return _degree(base, constant)
         case Unary(operand=operand):
-            return _degree(operand)
+            return _degree(operand, constant)
         case Binary(op=op, left=left, right=right):
-            a, b = _degree(left), _degree(right)
+            a, b = _degree(left, constant), _degree(right, constant)
             if op in "+-":
                 return max(a, b)
             if op in ("*", "@"):
@@ -478,10 +535,15 @@ def _degree(expr: Expr) -> int:
             if op == "^":
                 return 0 if a == 0 and b == 0 else _INFINITE
         case Call(func="E", args=(inner,)):
-            return _degree(inner)
+            return _degree(inner, constant)
         case Call(args=args):
-            return 0 if all(_degree(a) == 0 for a in args) else _INFINITE
+            return 0 if all(_degree(a, constant) == 0 for a in args) else _INFINITE
     return _INFINITE
+
+
+def linear_in_shocks(expr: Expr) -> bool:
+    """True if the expression is a straight line in the shocks, everything else held fixed."""
+    return _degree(expr, (PARAMETER, VARIABLE, OUTSIDE)) <= 1
 
 
 def _count(system: System) -> None:

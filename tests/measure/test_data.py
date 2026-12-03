@@ -225,3 +225,55 @@ series:
     np.testing.assert_allclose(data.series["europe"], [3.3, 3.0])
     np.testing.assert_allclose(data.series["average"], [(4.875 + 3.3) / 2, (4.75 + 3.0) / 2])
     np.testing.assert_allclose(data.series["inflation"][1], 100 * np.log(1.01))
+
+
+def _workfile(first: tuple[int, int], n_periods: int, objects: list, frequency: int = 4) -> bytes:
+    """A workfile in the layout mutatis.measure.workfile describes: `objects` are (name, type code, values or None)."""
+    import struct
+
+    header = bytearray(b"New MicroTSP Workfile".ljust(196 + 26, b"\0"))
+    for fmt, at, value in (("<q", 80, 196), ("<i", 114, len(objects)), ("<h", 124, frequency), ("<h", 126, first[1]), ("<i", 128, first[0]), ("<i", 140, n_periods)):
+        struct.pack_into(fmt, header, at, value)
+    records, blocks, at = bytearray(), bytearray(), len(header) + 70 * len(objects)
+    for name, code, values in objects:
+        record = bytearray(70)
+        record[22:22 + len(name)] = name.encode()
+        struct.pack_into("<h", record, 62, code)
+        if values is not None:
+            block = struct.pack("<i", len(values)).ljust(22, b"\0") + struct.pack(f"<{len(values)}d", *values)
+            struct.pack_into("<i", record, 6, len(block))
+            struct.pack_into("<q", record, 14, at + len(blocks))
+            blocks += block
+        records += record
+    return bytes(header + records + blocks)
+
+
+def test_series_are_read_from_an_eviews_workfile(tmp_path, monkeypatch):
+    from mutatis.measure.workfile import read_workfile
+
+    raw = _workfile((1998, 4), 3, [("RATE", 44, [1.5, 1e-37, 2.0]), ("EQ_RATE", 7, None), ("GDP", 44, [100.0, 101.0, 102.5])])
+    data = read_workfile(raw)
+    assert data.dates == ("1998Q4", "1999Q1", "1999Q2") and set(data.series) == {"rate", "gdp"}     # names in lower case; not the equation
+    np.testing.assert_array_equal(data.series["rate"], [1.5, np.nan, 2.0])                            # 1e-37 is EViews' missing value
+    np.testing.assert_array_equal(data.series["gdp"], [100.0, 101.0, 102.5])
+    with pytest.raises(DataError, match="not an EViews workfile"):
+        read_workfile(b"PK" + raw)
+    with pytest.raises(DataError, match="only quarterly"):
+        read_workfile(_workfile((1998, 4), 3, [], frequency=12))
+    with pytest.raises(DataError, match="does not describe this file"):
+        read_workfile(raw[:250])
+    with pytest.raises(DataError, match="layout this reader does not know"):
+        read_workfile(_workfile((1998, 4), 3, [("RATE", 44, [1.5, 2.0])]))                           # two numbers for three periods
+
+    # Through a manifest: alone, and as one of several sources.
+    with zipfile.ZipFile(tmp_path / "files.zip", "w") as archive:
+        archive.writestr("model.wf1", raw)
+    checksum = hashlib.sha256((tmp_path / "files.zip").read_bytes()).hexdigest()
+    monkeypatch.setenv("MUTATIS_CACHE", str(tmp_path / "cache"))
+    source = f"url: {(tmp_path / 'files.zip').as_uri()}\n  sha256: '{checksum}'\n  member: model.wf1"
+    (tmp_path / "one.yaml").write_text(f"source:\n  {source}\nsample: {{first: 1999Q1}}\n")
+    one = manifest.load_manifest(tmp_path / "one.yaml")
+    assert one.dates == ("1999Q1", "1999Q2") and np.isnan(one.series["rate"][0]) and one.series["gdp"][1] == 102.5
+    (tmp_path / "several.yaml").write_text(f"sources:\n- {source.replace(chr(10) + '  ', chr(10) + '  ')}\n  columns: {{output: gdp}}\nseries:\n  growth: 100 * d(log(output))\n")
+    several = manifest.load_manifest(tmp_path / "several.yaml")
+    np.testing.assert_allclose(several.series["growth"], [np.nan, 100 * np.log(1.01), 100 * np.log(102.5 / 101)])

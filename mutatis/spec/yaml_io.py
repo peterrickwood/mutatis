@@ -57,7 +57,7 @@ def _text(value):
 
 def block_from_dict(where: str, value: dict) -> Block:
     _check_keys(where, value, {"inputs", "outputs", "parameters", "definitions", "shocks", "initial", "steady_state", "equations", "code", "overrides",
-                               "long_run"})
+                               "long_run", "sample"})
     if not isinstance(value.get("long_run", False), bool):
         raise SpecError(f"{where}.long_run: true or false, got {value['long_run']!r}")
     shocks = {}
@@ -68,6 +68,11 @@ def block_from_dict(where: str, value: dict) -> Block:
         shape = tuple(s.strip() for s in match.group(2).split(",")) if match.group(2) else ()
         shocks[match.group(1)] = Shock(str(distribution), shape)
     overrides = {str(element): block_from_dict(f"{where}.overrides.{element}", v) for element, v in (value.get("overrides") or {}).items()}
+    sample = value.get("sample")
+    if sample is not None:
+        if not isinstance(sample, dict) or set(sample) - {"first", "last"}:
+            raise SpecError(f"{where}.sample: give first and/or last, each a quarter such as 1993Q1")
+        sample = (_text(sample.get("first")), _text(sample.get("last")))
     try:
         return Block(inputs=tuple(value.get("inputs") or ()), outputs=tuple(value.get("outputs") or ()),
                      parameters={k: parameter_from_dict(f"{where}.parameters.{k}", v) for k, v in (value.get("parameters") or {}).items()},
@@ -75,7 +80,7 @@ def block_from_dict(where: str, value: dict) -> Block:
                      initial={k: str(v) for k, v in (value.get("initial") or {}).items()},
                      steady_state={k: str(v) for k, v in (value.get("steady_state") or {}).items()},
                      equations=tuple(str(e) for e in (value.get("equations") or ())), code=value.get("code"), overrides=overrides,
-                     long_run=value.get("long_run", False))
+                     long_run=value.get("long_run", False), sample=sample)
     except ValueError as error:
         raise SpecError(f"{where}: {error}") from None
 
@@ -156,6 +161,8 @@ def block_to_dict(block: Block) -> dict:
         out["code"] = block.code
     if block.overrides:
         out["overrides"] = {k: block_to_dict(v) for k, v in block.overrides.items()}
+    if block.sample is not None:
+        out["sample"] = {k: v for k, v in zip(("first", "last"), block.sample) if v is not None}
     return out
 
 

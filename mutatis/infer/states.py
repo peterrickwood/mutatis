@@ -16,6 +16,8 @@ def hidden_states(problem: PosteriorProblem, z):
     """(periods, states): the smoothed mean (Kalman), the exact states (read_off), or the states the sampled shocks imply (sample)."""
     values, _ = problem.layout.constrain(z)
     params = {k: v for k, v in values.items() if k in problem.system.parameters}
+    if problem.route == "by_block":   # every variable is read from the data
+        return jnp.asarray(problem.at_data.now)
     solved = problem.solve(params)
     if problem.route == "read_off":
         return recover_shocks(solved, problem.observed, problem.outside, problem.start_state)[1]
@@ -43,8 +45,11 @@ def one_step_predictions(problem: PosteriorProblem, z):
     - read_off: the state read exactly from the data up to that period (the same thing, known exactly);
     - sample: the state the sampled shocks imply, which were drawn given all the data.
 
-    NaN everywhere when the parameter values give no usable model.
+    NaN everywhere when the parameter values give no usable model. Not available yet when the likelihood is computed block by
+    block (there, a prediction would be each block's outputs given its inputs from the data).
     """
+    if problem.route == "by_block":
+        raise NotImplementedError("one-step-ahead predictions are not available yet when the likelihood is computed block by block")
     values, _ = problem.layout.constrain(z)
     params = {k: v for k, v in values.items() if k in problem.system.parameters}
     solved = problem.solve(params)

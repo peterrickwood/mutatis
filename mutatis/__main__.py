@@ -37,7 +37,7 @@ def main(argv=None) -> int:
     est.add_argument("--seed", type=int, default=0)
     est.add_argument("--particles", type=int, help="SMC particles")
     est.add_argument("--draws", type=int, help="draws from the exact formula")
-    est.add_argument("--route", default="auto", choices=["auto", "read_off", "kalman", "sample"])
+    est.add_argument("--route", default="auto", choices=["auto", "read_off", "kalman", "sample", "by_block"])
     est.add_argument("--method", default="auto", choices=METHODS)
     est.add_argument("--max-seconds", type=float, help="the general sampler's (mcmc) time limit for the whole run")
     cmp_ = commands.add_parser("compare", help="compare two stored results")
