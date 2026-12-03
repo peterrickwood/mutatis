@@ -1145,7 +1145,7 @@ blocks:
   public_demand_prices:                            # (106)
     inputs: [PC]
     outputs: [PG]
-    sample: {first: 1986Q1, last: 2018Q2}
+    sample: [{first: 1986Q1, last: 1997Q4}, {first: 1998Q3, last: 1999Q3}, {first: 2000Q2, last: 2018Q2}]
     parameters:
       alpha0: {prior: flat}
       gamma:  {prior: flat}

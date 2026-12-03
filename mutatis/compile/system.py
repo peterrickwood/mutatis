@@ -102,7 +102,7 @@ class System:
     restrictions: tuple[tuple[str, str, str], ...] = field(default=())   # (name, quantity, requirement), as in the specification
     steady_state: tuple[tuple[str, Expr], ...] = field(default=())         # (variable, its resting value), in the order given
     long_run: "LongRun | None" = None                                       # the long-run blocks, if any (decisions 65, 69)
-    block_samples: dict = field(default_factory=dict)                        # block label -> (first, last) quarter, where a block gives its own
+    block_samples: dict = field(default_factory=dict)                        # block label -> its sample's spans, each (first, last), where it gives its own
     scenarios: dict = field(default_factory=dict)                            # name -> the specification's Scenario
 
     def parameter_shapes(self) -> dict:

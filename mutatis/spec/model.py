@@ -73,8 +73,8 @@ class Block:
     over: tuple[str, str] | None = None    # a template: (index name, set name), one instance per element of the set
     overrides: dict[str, "Block"] = field(default_factory=dict)  # template instances replaced by a block of their own
     long_run: bool = False                 # a long-run block: holds in the long run; its outputs are parameters (see above)
-    sample: tuple[str | None, str | None] | None = None   # (first, last) quarter of the block's own estimation sample: used only
-    #                                                        when the likelihood is computed block by block (decision 89)
+    sample: tuple[tuple[str | None, str | None], ...] | None = None   # the block's own estimation sample: one or more spans, each a
+    #                           (first, last) quarter. Used only when the likelihood is computed block by block (decisions 89, 95)
 
     def __post_init__(self):
         for name in ("inputs", "outputs", "equations"):
@@ -86,9 +86,28 @@ class Block:
         if self.long_run and (self.shocks or self.initial or self.code is not None or self.sample is not None):
             raise ValueError("a long-run block has no shocks, initial values, code or sample")
         if self.sample is not None:
-            object.__setattr__(self, "sample", tuple(self.sample))
-            if len(self.sample) != 2 or any(q is not None and not re.fullmatch(r"\d{4}Q[1-4]", str(q)) for q in self.sample) or self.sample == (None, None):
-                raise ValueError(f"a block's sample is a first and a last quarter, such as 1993Q1 (either may be left out), not {self.sample!r}")
+            object.__setattr__(self, "sample", _checked_sample(self.sample))
+
+
+def _checked_sample(sample) -> tuple[tuple[str | None, str | None], ...]:
+    """A block's sample as a tuple of (first, last) spans, or a ValueError saying what is wrong with it. One span may leave out
+    either end. Several spans are in order of time and do not overlap; only the first may leave out its first quarter and only
+    the last its last. Quarters compare correctly as text (1993Q1 < 1993Q2 < 1994Q1)."""
+    form = "a block's sample is one or more spans, each a first and a last quarter such as 1993Q1"
+    try:
+        spans = tuple(tuple(span) for span in sample)
+    except TypeError:
+        raise ValueError(f"{form}, not {sample!r}") from None
+    if not spans or any(len(span) != 2 or any(q is not None and not re.fullmatch(r"\d{4}Q[1-4]", str(q)) for q in span) for span in spans):
+        raise ValueError(f"{form}, not {sample!r}")
+    for i, (first, last) in enumerate(spans):
+        if (first is None and i > 0) or (last is None and i < len(spans) - 1) or (first is None and last is None):
+            raise ValueError(f"{form}; only the first span may leave out its first quarter and only the last its last, and a span gives at least one: {sample!r}")
+        if first is not None and last is not None and first > last:
+            raise ValueError(f"a span of a block's sample ends before it starts: {first} to {last}")
+        if i > 0 and first <= spans[i - 1][1]:
+            raise ValueError(f"the spans of a block's sample are in order of time and do not overlap: {spans[i - 1][1]} is followed by {first}")
+    return spans
 
 
 @dataclass(frozen=True)

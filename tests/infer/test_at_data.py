@@ -136,6 +136,32 @@ def test_an_equation_in_logs_over_its_own_sample():
     assert np.all(np.isfinite(jax.grad(problem.log_posterior)(z)))
 
 
+def test_a_sample_with_gaps_uses_only_the_quarters_inside_its_spans():
+    """Decision 95. The same hand calculation as above, over two spans with three quarters left out between them; and the
+    likelihood is the sum of the likelihoods of the two spans taken one at a time."""
+    dataset, params, e, s = _growth_data()
+    spans = "[{first: 2001Q1, last: 2004Q2}, {first: 2005Q2, last: 2010Q4}]"
+
+    def problem_with(sample):
+        return prepare(load_model(GROWTH.replace("{first: 2001Q1, last: 2010Q4}", sample)), dataset, route="by_block")
+
+    problem = problem_with(spans)
+    at = problem.at_data
+    spending = next(b for b in at.blocks if b.block == "spending")
+    dates = [at.dates[t] for t in spending.periods]
+    assert len(dates) == 37 and dates[0] == "2001Q1" and dates[-1] == "2010Q4" and not {"2004Q3", "2004Q4", "2005Q1"} & set(dates)
+    assert dates[13:15] == ["2004Q2", "2005Q2"]
+    used = np.array([dataset.dates.index(d) for d in dates])
+    shocks, _ = block_shocks(problem.system, at, spending, params)
+    np.testing.assert_allclose(np.ravel(shocks), e[used], atol=1e-12)
+    z = problem.layout.unconstrain(params)
+    np.testing.assert_allclose(problem.log_likelihood(z), ss.norm(0, s).logpdf(e[used]).sum() - np.log(dataset.series["C"][used]).sum(), rtol=1e-12)
+    parts = [problem_with(one).log_likelihood(z) for one in ("{first: 2001Q1, last: 2004Q2}", "{first: 2005Q2, last: 2010Q4}")]
+    np.testing.assert_allclose(problem.log_likelihood(z), parts[0] + parts[1], rtol=1e-12)
+    with pytest.raises(NotReadable, match="not among the periods"):
+        problem_with("[{first: 2001Q1, last: 2004Q2}, {first: 2005Q2, last: 2030Q4}]")
+
+
 def test_how_far_identities_are_from_holding_at_the_data_is_reported_not_refused():
     dataset, params, _, _ = _growth_data()
     problem = prepare(load_model(GROWTH), dataset, route="by_block")

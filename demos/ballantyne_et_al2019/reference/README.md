@@ -7,8 +7,7 @@ Place: A Macroeconometric Model of the Australian Economy"), with the numbers ex
 specification (`../model.yaml`) gives it. The test requires our peak under flat priors to equal `printed` when rounded to
 the same number of decimals, except in the rows marked in `exception`, which it requires to differ (so that the list of
 exceptions stays true). The marks: `last digit` (one unit in the last printed digit), `sign` (the same size with the other
-sign), `sample` (the estimation sample has gaps, which a block's sample cannot yet express), `differs` (anything else).
-Each is described below. The printed standard errors are not compared: the estimates stored in the
+sign), `differs` (anything else). Each is described below. The printed standard errors are not compared: the estimates stored in the
 public workfile report robust (Newey-West) standard errors.
 
 `identities.csv`: the identities that do not hold exactly at the workfile's data, with the largest gap allowed and why. Every
@@ -30,7 +29,7 @@ the oil price in Australian dollars, which is built from the simulated world oil
 by two-stage least squares, and one (the unemployment rate, 120) with a Kalman filter. Two decimals lose a good deal: the
 effect of the mortgage rate on household credit in (19) is printed as -0.00.
 
-Of 122 printed coefficients in the 28 re-estimated equations, 109 are reproduced to the printed digits and 13 are listed
+Of 122 printed coefficients in the 28 re-estimated equations, 111 are reproduced to the printed digits and 11 are listed
 exceptions. Every re-estimated equation that uses none of the three trend growth series (productivity, population, hours)
 reproduces the coefficients stored in the workfile to six digits. Those that use them differ from the stored coefficients
 in about the third digit. That is consistent with the trend series in the public workfile having been re-estimated after the
@@ -116,8 +115,8 @@ Prices and wages
   +0.35 (the exception `sign`).
 - (104), (114), (117). The trends are divided by 100; the appendix does not print that.
 - (106). The appendix prints the sample 1986Q1 to 2018Q2. The workfile's leaves out four quarters inside it (1998Q1, 1998Q2,
-  1999Q4, 2000Q1). A block's sample here is one span, so two coefficients differ (-0.28 and -0.07 against the printed -0.32
-  and -0.06, the exception `sample`); least squares on the workfile's sample gives -0.318 and -0.063.
+  1999Q4, 2000Q1), and the block's sample is written as those three spans. On the one span as printed two coefficients are
+  -0.28 and -0.07 against the printed -0.32 and -0.06; on the three spans they are -0.318 and -0.063.
 - (110), (111). Miss by up to 0.05: the deflators have one decimal place.
 - (112). The change in the exchange rate is the current quarter's (the appendix prints it lagged) and expected inflation is
   lagged (the appendix prints the current quarter's).

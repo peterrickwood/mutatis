@@ -1,6 +1,7 @@
 """Reading and writing specifications, and the checks that need no numbers."""
 
 import pytest
+import yaml
 
 from mutatis.spec.checks import check
 from mutatis.spec.model import Parameter
@@ -83,10 +84,35 @@ def test_a_blocks_own_sample_is_read_written_and_compared():
 
     text = (MODELS / "error_correction.yaml").read_text().replace("    outputs: [spend]\n", "    outputs: [spend]\n    sample: {first: 1993Q1, last: 2018Q2}\n")
     model = load_model(text)
-    assert model.blocks["spending"].sample == ("1993Q1", "2018Q2") and load_model(dump_model(model)) == model
-    assert load_model(text.replace("{first: 1993Q1, last: 2018Q2}", "{last: 2018Q2}")).blocks["spending"].sample == (None, "2018Q2")
+    assert model.blocks["spending"].sample == (("1993Q1", "2018Q2"),) and load_model(dump_model(model)) == model
+    assert yaml.safe_load(dump_model(model))["blocks"]["spending"]["sample"] == {"first": "1993Q1", "last": "2018Q2"}   # one span is written as it was read
+    assert load_model(text.replace("{first: 1993Q1, last: 2018Q2}", "{last: 2018Q2}")).blocks["spending"].sample == ((None, "2018Q2"),)
     plain = load_model((MODELS / "error_correction.yaml").read_text())
     assert apply_edits(plain, diff(plain, model)) == model
     for wrong in ("{first: 1993}", "{from: 1993Q1}", "1993Q1", "{}"):
         with pytest.raises(SpecError):
             load_model(text.replace("{first: 1993Q1, last: 2018Q2}", wrong))
+
+
+def test_a_blocks_sample_with_gaps_is_several_spans():
+    """Decision 95: an equation estimated leaving out quarters inside its sample gives the spans it was estimated on."""
+    from mutatis.spec.diff import diff
+    from mutatis.spec.edits import apply_edits
+
+    def with_sample(sample):
+        return load_model((MODELS / "error_correction.yaml").read_text().replace("    outputs: [spend]\n", f"    outputs: [spend]\n    sample: {sample}\n"))
+
+    gapped = with_sample("[{first: 1986Q1, last: 1997Q4}, {first: 1998Q3, last: 1999Q3}, {first: 2000Q2}]")
+    assert gapped.blocks["spending"].sample == (("1986Q1", "1997Q4"), ("1998Q3", "1999Q3"), ("2000Q2", None))
+    assert load_model(dump_model(gapped)) == gapped
+    one_span = with_sample("{first: 1986Q1, last: 2018Q2}")
+    assert with_sample("[{first: 1986Q1, last: 2018Q2}]") == one_span                          # a list of one span is that span
+    assert apply_edits(one_span, diff(one_span, gapped)) == gapped                             # the gaps are an edit
+    for wrong in ("[]", "[{}]", "[1986Q1, 1997Q4]",
+                  "[{first: 1998Q3, last: 1999Q3}, {first: 1986Q1, last: 1997Q4}]",           # out of order
+                  "[{first: 1986Q1, last: 1998Q3}, {first: 1998Q3, last: 1999Q3}]",           # overlapping
+                  "[{first: 1986Q1}, {first: 1998Q3, last: 1999Q3}]",                         # an open end in the middle
+                  "[{first: 1986Q1, last: 1997Q4}, {last: 1999Q3}]",
+                  "{first: 1999Q3, last: 1986Q1}"):                                           # ends before it starts
+        with pytest.raises(SpecError):
+            with_sample(wrong)

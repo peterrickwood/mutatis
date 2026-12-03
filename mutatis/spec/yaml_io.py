@@ -70,9 +70,10 @@ def block_from_dict(where: str, value: dict) -> Block:
     overrides = {str(element): block_from_dict(f"{where}.overrides.{element}", v) for element, v in (value.get("overrides") or {}).items()}
     sample = value.get("sample")
     if sample is not None:
-        if not isinstance(sample, dict) or set(sample) - {"first", "last"}:
-            raise SpecError(f"{where}.sample: give first and/or last, each a quarter such as 1993Q1")
-        sample = (_text(sample.get("first")), _text(sample.get("last")))
+        spans = [sample] if isinstance(sample, dict) else sample
+        if not isinstance(spans, list) or not spans or any(not isinstance(span, dict) or not span or set(span) - {"first", "last"} for span in spans):
+            raise SpecError(f"{where}.sample: give first and/or last, each a quarter such as 1993Q1, or a list of such spans for a sample with gaps")
+        sample = tuple((_text(span.get("first")), _text(span.get("last"))) for span in spans)
     try:
         return Block(inputs=tuple(value.get("inputs") or ()), outputs=tuple(value.get("outputs") or ()),
                      parameters={k: parameter_from_dict(f"{where}.parameters.{k}", v) for k, v in (value.get("parameters") or {}).items()},
@@ -187,7 +188,8 @@ def block_to_dict(block: Block) -> dict:
     if block.overrides:
         out["overrides"] = {k: block_to_dict(v) for k, v in block.overrides.items()}
     if block.sample is not None:
-        out["sample"] = {k: v for k, v in zip(("first", "last"), block.sample) if v is not None}
+        spans = [{k: v for k, v in zip(("first", "last"), span) if v is not None} for span in block.sample]
+        out["sample"] = spans[0] if len(spans) == 1 else spans
     return out
 
 

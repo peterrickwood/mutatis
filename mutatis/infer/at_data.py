@@ -14,7 +14,7 @@ Conditions, checked on the model: no expectation terms and no long-run blocks; e
 enter the equations as a straight line; each shock belongs to one block.
 
 A block uses the periods in which every value its equations need is present and which lie inside its own sample, if the
-specification gives it one. A block without shocks (an identity) adds nothing to the likelihood; how far its equations are
+specification gives it one (one span of quarters, or several for a sample with gaps). A block without shocks (an identity) adds nothing to the likelihood; how far its equations are
 from holding at the data is reported by `identity_gaps`.
 """
 
@@ -86,14 +86,14 @@ def read_at_data(system: System, data: Arranged) -> AtData:
         if not all(linear_in_shocks(e.expr) for e in system.equations if e.block == label):
             raise NotReadable(f"block {label}'s shocks do not enter its equations as a straight line")
         usable = ~np.isnan(now[:, uses.now]).any(axis=1) & ~np.isnan(previous[:, uses.lag]).any(axis=1) & ~np.isnan(outside[:, uses.outside]).any(axis=1)
-        sample_first, sample_last = system.block_samples.get(label, (None, None))
-        for bound, name in ((sample_first, "first"), (sample_last, "last")):
-            if bound is not None and bound not in order:
-                raise NotReadable(f"block {label}'s sample: its {name} quarter {bound} is not among the periods the model explains ({dates[0]} to {dates[-1]})")
-        if sample_first is not None:
-            usable[:order[sample_first]] = False
-        if sample_last is not None:
-            usable[order[sample_last] + 1:] = False
+        if label in system.block_samples:
+            inside = np.zeros(len(dates), dtype=bool)
+            for span_first, span_last in system.block_samples[label]:
+                for bound in (span_first, span_last):
+                    if bound is not None and bound not in order:
+                        raise NotReadable(f"block {label}'s sample: the quarter {bound} is not among the periods the model explains ({dates[0]} to {dates[-1]})")
+                inside[(0 if span_first is None else order[span_first]):(len(dates) if span_last is None else order[span_last] + 1)] = True
+            usable &= inside
         if len(positions) and not usable.any():
             raise NotReadable(f"block {label} has no period in which every value its equations need is present")
         blocks.append(BlockAtData(label, outputs, uses.shocks, positions, uses.parameters, np.flatnonzero(usable), system.block_residual(label)))

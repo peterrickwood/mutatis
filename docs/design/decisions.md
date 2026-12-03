@@ -1260,3 +1260,19 @@ scenario needs them. (g) The paper's experiment is a `scenarios:` entry with the
 variables are held, for how long, and from when. Alternatives: for (b), estimating on the simulated series (numbers with no
 meaning); for (c), zero or a guess; for (f), a way to say how an outside variable continues past the data (a new part of
 the specification, not needed while the workfile has the values).
+
+**95. A block's sample may be several spans (agreed 2026-12-03; changes the specification, so it was put to discussion first,
+rule 5).** `sample` on a block is one span as before, `{first: 1986Q1, last: 2018Q2}`, or a list of spans for a sample with
+gaps, `[{first: 1986Q1, last: 1997Q4}, {first: 1998Q3, last: 1999Q3}, {first: 2000Q2, last: 2018Q2}]`. The spans are in
+order of time and do not overlap; only the first may leave out its first quarter and only the last its last. Inside the
+package a sample is always a tuple of spans (one representation; a single span is written back as it was read). The
+block-by-block likelihood uses the quarters inside any span in which every value the block's equations need is present; the
+other routes still refuse a model whose blocks give samples (decision 89). Why: equation (106) of MARTIN was estimated leaving
+out four quarters inside its sample, and with one span two of its coefficients could not be reproduced (-0.28 and -0.07
+against the printed -0.32 and -0.06; with the three spans, -0.318 and -0.063). Leaving out quarters around a tax change or a
+break in a series is common in equations of this kind. Checked: read, written and compared, with seven wrong forms refused
+(`tests/spec/test_model_io_and_checks.py`); a hand calculation over two spans, equal to the sum of the two spans' likelihoods
+taken one at a time (`tests/infer/test_at_data.py`). Alternatives: one span with a list of quarters left out (the same
+information; spans are how such samples are usually stated, and a long gap is one entry, not many); a dummy variable for each
+quarter left out (gives the same coefficients, but adds parameters the published equation does not have and changes its
+degrees of freedom).
