@@ -339,7 +339,7 @@ Second consumers: the block-by-block likelihood on the two-variable VAR, the err
 
 Accepted when (decision 88, fixed before anything was run, part (1) amended 2026-12-03 after the first equation): (1) at the workfile's data every identity holds; (2) for the least-squares equations that use no simulated series, our posterior peak under flat priors equals the printed coefficients to the printed digits, every exception listed; the printed regression statistics (standard error of regression, R-squared, Durbin-Watson) are reported beside ours with no pass mark; (3) the response to a rise in the cash rate, computed as the public program does, is reported beside the paper's published graph data, with no pass mark. The model is written whole, in steps: the four-block excerpt, the core, then every equation.
 
-**Status (2026-12-03): the whole model written and tested; open points below.**
+**Status (2026-12-03): closed. The whole model is written (159 blocks) and its test passes: every identity holds at the data or is a listed exception, 111 of the 122 printed coefficients that the public workfile can re-estimate are reproduced to the printed digits with the other 11 listed, and the paper's cash-rate experiment is reported beside its published responses. The end-of-stage report is the last item below.**
 - Built: the workfile reader (`mutatis/measure/workfile.py`; all 650 series of the public file read, the cash rate 1.5 through 2017Q1 to 2018Q2), usable from a manifest alone or among several sources; a block's own sample in the specification; the block-by-block likelihood as the route `by_block` (decision 89), with its second consumers.
 - First check, in scratch, not yet a demonstration or a test: the household consumption equation (appendix equation (8)) as one block on the workfile's data over its printed sample, 1989Q1 to 2018Q2, its likelihood maximised from a neutral start. With the workfile's own dummy series all 7 printed coefficients are reproduced to the printed digits, and R-squared is 0.320 against the printed 0.32. Two things do not match. The appendix prints the dummy as "t < 2008Q2"; the workfile's series is zero from 2008Q1, and with the dummy as printed 4 of the 7 coefficients differ in the printed digits. And the standard error of regression is 0.0047 against the printed 0.006 (the dependent variable's own standard deviation over the sample is 0.0056); the Durbin-Watson statistic is 2.178 against 2.17. Our coefficients differ from the full-precision ones stored in the workfile's model in the third or fourth digit, so the stored ones were estimated on slightly different data.
 - Amendment to the criterion, agreed 2026-12-03: the appendix prints coefficients to two decimals, so a standard error of regression cannot be checked "at the published coefficients" (rounding the constant alone moves the residuals by as much as their spread), and for this equation it does not match at our own estimates either. Part (1) is for identities only, and the printed regression statistics are reported beside ours, not asserted.
@@ -353,8 +353,38 @@ Accepted when (decision 88, fixed before anything was run, part (1) amended 2026
 - A caution on that comparison: the baseline it is measured from is not believable. With every shock at zero from 2019Q1 the cash rate falls to -20 per cent and import prices fall by three quarters, because the equations that use simulated series have residuals that do not average zero on them (the import price equation's average 15 per cent a quarter). The responses are differences from that baseline; that they match the paper's in the first year says the equations are right, not that the baseline is.
 - Found while running it: the scenario's search for the adjusting shocks failed when a held variable is in the tens of thousands (public consumption), for the same reason as the step's solve earlier. The miss is now measured against the size of its target (`mutatis.quantities.scenario`), with a test that fails without it.
 - Built 2026-12-03 (decision 95): a block's sample may be several spans, for an equation estimated leaving out quarters inside its sample. Equation (106) was (four quarters left out); with its three spans its two coefficients that differed are reproduced (-0.318 and -0.063 against the printed -0.32 and -0.06). The count is now 111 of 122 printed coefficients reproduced and 11 listed exceptions (5 by one unit in the last printed digit, 4 where the appendix prints the wrong sign, 2 others).
-- Open, for discussion: the test takes nine minutes, most of it the 101 separate searches run one after another; the baseline (above).
-- Not built yet: the joint counterpart of `by_block` for a model that is not linear; one-step-ahead predictions on this route; ordering the equations (a speed-up); the paper's other four experiments.
+- **End-of-stage report (2026-12-03).**
+  - Against the acceptance condition (decision 88): (1) every identity holds at the workfile's data to rounding error or is
+    one of 17 listed exceptions, each with its reason (rounded series, simulated series) except two whose cause is not
+    established (nominal final demand, 84, and nominal GDP, 87). (2) Of 122 printed coefficients in the 28 equations that can
+    be re-estimated from the public workfile, 111 are reproduced to the printed digits; the 11 exceptions are listed (5 by one
+    unit in the last printed digit, 4 where the appendix prints the wrong sign, 2 others). The printed regression statistics
+    are reported beside ours, as amended. (3) The response to the cash-rate rise is reported beside the paper's: close in the
+    first year, troughs in the same quarters, a faster return to baseline after the third year. So the condition is met as
+    written; it has no pass mark for part (3).
+  - Added for the stage: a reader for EViews workfiles (decision 86); the likelihood computed block by block, as the route
+    `by_block` (87, 89); a block's own sample, of one or several spans (89, 95); the peak method (90); the step for a model
+    that is not linear, and scenarios written in the specification, with a response that starts from a date in the data and
+    a path for every posterior draw (91); parts of the posterior that nothing ties together estimated separately (92); solves
+    that measure each equation, and each held variable, against its own size.
+  - Listed for the stage and not added: *isolate* (cutting one block out as a small model); posting estimates back as
+    priors; ordering the equations as a speed-up. None was needed: the block-by-block likelihood does what *isolate* was
+    listed for here.
+  - Second consumers: the workfile reader on a made-up workfile (`tests/measure/test_data.py`); the block-by-block
+    likelihood on the two-variable VAR, the error-correction toy and decision 44's chains of blocks, where it equals the
+    joint likelihood, and on two equations in a circle, where it differs by the known term; a block's sample and its gaps on
+    an equation in logs; the peak method against least squares; separate parts on blocks that share no unknowns (all in
+    `tests/infer/test_at_data.py`); the step on the straight-line toys, where it equals the linear solves, and on equations
+    that are not straight lines (`tests/solve/test_step.py`); scenarios on a VAR, a forward-looking model and a model that is
+    not linear (`tests/test_scenarios.py`).
+  - Special cases: none in the package, and the demonstration holds no code. How the specification was written where the
+    appendix left a choice is decision 94.
+  - Left open by the stage: the baseline of the public version is not believable (above), a property of the simulated series
+    and of coefficients fixed at two printed decimals; the two identity exceptions without a cause; the test's seven to nine
+    minutes, most of it 101 searches run one after another; the peak method and where its climbs start (parked item 10).
+  - Not built: the joint counterpart of `by_block` for a model that is not linear (the other position of the "one switch" of
+    decision 87); one-step-ahead predictions on this route, which the inspector's fit page uses; the paper's other four
+    experiments.
 
 ### Stage 7: the flagship
 
