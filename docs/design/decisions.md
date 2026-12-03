@@ -1164,5 +1164,83 @@ joint likelihood by exactly the periods times log|1 - p q|, the term for how the
 logs against a hand calculation. Not built yet: the joint counterpart for a model that is not linear (the same shocks, with
 the change of variables taken over all blocks at once), which is the other position of the "one switch" for MARTIN;
 one-step-ahead predictions on this route (the inspector's fit page); a way to find the peak under flat priors when an
-equation is not linear in its coefficients (the exact formula refuses, and the samplers need priors they can draw from).
+equation is not linear in its coefficients (built since, decision 90; this sentence first said the samplers need priors they
+can draw from, which was wrong: the general sampler takes improper priors and starts from standard normal draws).
 Alternative: a transformation producing one small model per block (see decision 87).
+
+**90. A peak method: the sampler's own search run alone, with the normal approximation at the peaks it certifies
+(2026-12-03; agreed by Peter "for now", to be reviewed in the optimisation discussion, parked item 10).** `peak` is a fourth
+method beside `smc`, `nuts`/`mcmc` and `exact_regression`, asked for by name. It makes the climbs the general sampler makes
+before its chains (prior draws as starts, or standard normal draws of the unconstrained unknowns when the prior is improper;
+each end point certified a peak or not), stops after 16 climbs from starts with a finite density, and returns draws from the
+normal approximations at the peaks that matter, in proportion to their shares. Under flat priors the peak is the
+least-squares (maximum-likelihood) estimate, which is what "reproduce the published coefficients" needs for equations that
+are not linear in their coefficients. Every run that searched, by this method or by the general sampler, now stores each
+parameter's value at the highest certified peak beside its draws (`peak` in the summary). Its climbs differ from the
+sampler's in one option, `through_saddles` (parked item 10 says why): at a point where the density does not fall in every
+direction they do not stop but step along the Newton direction with each curvature replaced by its size. What is certified
+is unchanged, and the sampler's own search is unchanged. Checked: on a normal target the peak is the posterior mean and the
+draws have the posterior's mean and spread; on a two-peaked target both peaks are found and the draws are shared 0.3 to 0.7;
+on an equation in logs with two coefficients multiplied, under flat priors, the peak equals nonlinear least squares computed
+separately (to 1e-6), through an ordinary run; a climb through a saddle region reaches the peak where the sampler's stops,
+and an exact saddle is still not certified. On MARTIN's household consumption equation (workfile data, flat priors, the run
+command with `--route by_block --method peak`) the peak reproduces all 7 printed coefficients to the printed digits; the
+normal approximation's standard deviations (0.10, 0.007, 0.023, 0.17, 0.002, 0.049, 0.025) are near the printed standard
+errors (0.12, 0.01, 0.02, 0.15, 0.00, 0.05, 0.03) and not equal to them, as expected if the printed ones are the robust kind.
+Alternative: wide proper priors in the demonstration and the default sampler (not flat, and slow unless blocks are estimated
+separately).
+
+**91. A model that is not linear is stepped by solving its equations in every period; a scenario is variables held on paths
+with shocks that adjust, written in the specification and computed through the step of any solved model (2026-12-03; built
+on Peter's go-ahead for stage 6).** Two parts.
+The step (`mutatis.solve.step`): for a system without expectation terms that is not linear and gives no steady state, the
+solved model's step solves the period's equations for this period's variables, all at once, by Newton's method with exact
+derivatives, starting from last period's values; derivatives of a step come from the implicit function theorem; a period that
+cannot be solved gives a state that is not a number. It implements contract 1 as it stands (no change to the contract), with
+no starting distribution: such a model starts from the data. Systems that are linear, have expectation terms or give a
+steady state are solved as before. The shock and measurement-error methods every solved model needs moved to one shared
+class (`mutatis.solve.noise`). Ordering the equations is not built: a speed-up, left until a model needs it. Checked: on four
+toys whose equations are straight lines, a step equals the linear solve's (and its derivatives); an equation in logs and an
+identity written as a quadratic, against a formula, with the derivative through the solve.
+The scenario: `scenarios:` in the specification, each with a number of periods, an optional first quarter, and a list of
+holds: the variable, the shock that adjusts, and its path as the baseline value times `scale` plus `add`, for a number of
+periods (`{variable: NCR, adjusting: cash_rate.e, add: 1, periods: 4}`). The baseline is the model stepped with every shock
+zero, from the state the data give just before the first quarter and with the outside variables from the data; or, with no
+first quarter, from zero with outside variables zero, which serves models whose steps are straight lines. In each period the
+adjusting shocks take the values at which the model's step puts the held variables on their paths (Newton's method on the
+step; exact in one iteration for a straight-line step), so nothing anticipates what is held later. It uses contract 1 only,
+which is what stage 7 needs: one definition for the SVAR, the DSGE and MARTIN. As quantities: `scenario(name, variable)` and
+`baseline(name, variable)`, each a path, so a response is their difference or ratio, and a run that reports one gets it for
+every posterior draw. Edits: `add_scenario`, `remove_scenario`. Checked (`tests/test_scenarios.py`): on the two-variable VAR
+against the recursion, and held for one period it is the existing response to a unit shock; on the forward-looking toy the
+price each quarter is what that quarter's demand alone implies; on a model in logs from a date in the data, against a
+recursion written out; through a stored run, where the reported response has a spread across draws. Alternatives: paths
+given as expressions in `baseline` (a third small expression evaluator; `add` and `scale` cover the published experiments);
+solving the path for all periods at once with the holds anticipated (a different experiment; not what the public MARTIN
+program does); a separate scenario tool per model family (what stage 7 exists to avoid).
+
+**92. Under the block-by-block likelihood, unknowns that nothing ties together are estimated separately and their draws put
+side by side (2026-12-03).** The likelihood is then a product over blocks and the prior a product over unknowns, so the
+posterior is a product over groups of unknowns that share no block's part of the likelihood and no prior (a prior that names
+another parameter ties the two). `PosteriorProblem.components()` finds the groups from the equations and the priors
+themselves, and gives each as a problem of its own, the other unknowns held where nothing uses them; `estimate` runs the
+method on each and joins the results into one posterior for the whole model: draws side by side (any pairing of independent
+draws is a draw of the whole), the peak part by part, diagnostics the worst over the parts. Why: MARTIN has about 95
+estimated equations; one search over all their unknowns at once would be slow and is refused above 200 unknowns, while each
+equation alone has a handful. Not split: a problem on any other route, one with restrictions (they can tie anything), and
+the exact regression formula, which already works block by block. Checked: two blocks with their own parameters give two
+parts whose log posteriors sum to the whole's; estimated separately the peak equals the peak found at once (to 1e-5) and
+the spreads agree; a model-level parameter used by one block and named in the prior of another's parameter ties them into
+one part. The parts could run in separate processes; they run one after another for now.
+
+**93. Where MARTIN's printed appendix and the public workfile's model differ, the specification follows the workfile, and
+each difference is recorded in words (2026-12-03; agreed by Peter).** Decision 88 said the model is written from the public
+appendix. In the first eleven equations the appendix and the workfile's own model differed in six places (a dummy's date; in
+one equation the interest rate, the timing of expected inflation and the first quarter of the sample; the units of the saving
+ratio; the inflation rate in the cash-rate rule), and each time the workfile's version is the one that reproduces the printed
+coefficients: equation (9) as printed gives -0.29, -1.06 and -0.27 against the printed -0.28, -1.94 and -0.26. So every
+equation is read against both sources. The workfile's model text and stored estimation output are read in scratch, to decide
+each equation's form and sample; what goes in the repository is the specification in our own notation and, in the
+demonstration's `reference/README.md`, one sentence per difference stating the fact. No equation text, series or code from
+the workfile is stored (decision 86 stands). Alternative: the appendix alone (does not reproduce the published numbers, and
+the reason would stay unknown).

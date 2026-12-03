@@ -1,0 +1,11 @@
+block,equation,parameter,printed,printed_standard_error,exception
+consumption,8,alpha0,0.30,0.12,
+consumption,8,alpha1,0.01,0.01,
+consumption,8,alpha2,0.06,0.02,
+consumption,8,alpha3,-0.42,0.15,
+consumption,8,alpha4,0.01,0.00,
+consumption,8,beta1,0.84,0.05,
+consumption,8,gamma,-0.08,0.03,
+nominal_other_income,9,alpha0,-0.28,0.07,
+nominal_other_income,9,alpha1,-1.94,1.13,
+nominal_other_income,9,gamma,-0.26,0.06,last digit

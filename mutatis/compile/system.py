@@ -103,6 +103,7 @@ class System:
     steady_state: tuple[tuple[str, Expr], ...] = field(default=())         # (variable, its resting value), in the order given
     long_run: "LongRun | None" = None                                       # the long-run blocks, if any (decisions 65, 69)
     block_samples: dict = field(default_factory=dict)                        # block label -> (first, last) quarter, where a block gives its own
+    scenarios: dict = field(default_factory=dict)                            # name -> the specification's Scenario
 
     def parameter_shapes(self) -> dict:
         """Every parameter's shape, including those long-run blocks compute, as JAX shape structures."""
@@ -176,39 +177,34 @@ class System:
         return residual
 
     def block_uses(self, block: str) -> "BlockUses":
-        """What one block's equations refer to, read from the equations themselves. A reference to one element of a vector
-        counts as a reference to the whole vector."""
-        now, lag, shocks, outside = set(), set(), [], set()
-
-        def walk(expr, lagged):
-            if isinstance(expr, Shift):
-                return walk(expr.base, int(expr.lag.value) < 0)
-            if isinstance(expr, Ref):
-                if expr.kind == VARIABLE:
-                    (lag if lagged else now).update(int(i) for i in self.layout.variables[expr.key].positions.reshape(-1))
-                elif expr.kind == OUTSIDE:
-                    outside.update(int(i) for i in self.layout.outside[expr.key].positions.reshape(-1))
-                elif expr.kind == SHOCK and expr.key not in shocks:
-                    shocks.append(expr.key)
-                return
-            for f in fields(expr):
-                value = getattr(expr, f.name)
-                for child in (value if isinstance(value, tuple) else (value,)):
-                    if isinstance(child, Expr):
-                        walk(child, lagged)
-                    elif isinstance(child, tuple):
-                        for item in child:
-                            if isinstance(item, Expr):
-                                walk(item, lagged)
-
+        """What one block's equations refer to, read from the equations themselves (and, for parameters, from its shocks'
+        distributions too). A reference to one element of a vector counts as a reference to the whole vector."""
+        now, lag, shocks, outside, parameters = set(), set(), [], set(), []
         for equation in self.equations:
             if equation.block == block:
-                walk(equation.expr, False)
-        return BlockUses(np.array(sorted(now), dtype=int), np.array(sorted(lag), dtype=int), tuple(shocks), np.array(sorted(outside), dtype=int))
+                for kind, key, lagged in references(equation.expr):
+                    if kind == VARIABLE:
+                        (lag if lagged else now).update(int(i) for i in self.layout.variables[key].positions.reshape(-1))
+                    elif kind == OUTSIDE:
+                        outside.update(int(i) for i in self.layout.outside[key].positions.reshape(-1))
+                    elif kind == SHOCK and key not in shocks:
+                        shocks.append(key)
+                    elif kind == PARAMETER and key not in parameters:
+                        parameters.append(key)
+        for key in shocks:
+            for argument in self.shocks[key].distribution.arguments.values():
+                parameters += [k for kind, k, _ in references(argument) if kind == PARAMETER and k not in parameters]
+        return BlockUses(np.array(sorted(now), dtype=int), np.array(sorted(lag), dtype=int), tuple(shocks), np.array(sorted(outside), dtype=int), tuple(parameters))
 
     @property
     def n_variables(self) -> int:
         return len(self.variable_labels)
+
+    @property
+    def stepped_exactly(self) -> bool:
+        """True if the model is stepped forward by solving its own equations in every period: they are not all straight lines,
+        there are no expectation terms, and the specification gives no steady state to solve around to first order."""
+        return not (self.linear or self.has_expectations or bool(self.steady_state))
 
 
 @dataclass(frozen=True)
@@ -220,6 +216,25 @@ class BlockUses:
     lag: np.ndarray
     shocks: tuple[str, ...]
     outside: np.ndarray
+    parameters: tuple[str, ...] = ()
+
+
+def references(expr: Expr, lagged: bool = False):
+    """Every resolved name in an expression: (kind, key, whether it is inside a lag)."""
+    if isinstance(expr, Shift):
+        yield from references(expr.base, int(expr.lag.value) < 0)
+    elif isinstance(expr, Ref):
+        yield expr.kind, expr.key, lagged
+    else:
+        for f in fields(expr):
+            value = getattr(expr, f.name)
+            for child in (value if isinstance(value, tuple) else (value,)):
+                if isinstance(child, Expr):
+                    yield from references(child, lagged)
+                elif isinstance(child, tuple):
+                    for item in child:
+                        if isinstance(item, Expr):
+                            yield from references(item, lagged)
 
 
 @dataclass(frozen=True)
@@ -331,7 +346,7 @@ def compile_model(model: Model) -> System:
                     initial, dict(reducer.auxiliary), any(_has_expectation(e.expr) for e in equations),
                     all(_degree(e.expr) <= 1 for e in equations) and all(_degree(o.expr) <= 1 for o in observations),
                     _presample(reducer.auxiliary), model_variables,
-                    tuple((name, r.quantity, r.require) for name, r in model.restrictions.items()), tuple(steady), long_run, block_samples)
+                    tuple((name, r.quantity, r.require) for name, r in model.restrictions.items()), tuple(steady), long_run, block_samples, dict(model.scenarios))
     _count(system)
     return system
 

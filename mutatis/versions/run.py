@@ -59,6 +59,12 @@ def run_key(model: Model, dataset: Dataset, settings: dict, seed: int) -> str:
 
 def summarise(problem, posterior: Posterior, key, report=()) -> dict:
     summary = _summarise_parameters(problem, posterior, key)
+    if posterior.diagnostics.get("peak") is not None:   # each parameter's value at the highest certified peak, beside its draws
+        at_peak = problem.parameters(jnp.asarray(posterior.diagnostics["peak"]))
+        for name, info in problem.system.parameters.items():
+            if info.kind not in ("fixed", "no_prior"):
+                for label, value in zip(_element_labels(name, info.axes, problem.system.sets), np.asarray(at_peak[name]).reshape(-1)):
+                    summary["parameters"][label]["peak"] = float(value)
     summary["quantities"] = _summarise_quantities(problem, posterior, key, report)
     for name in ("plausibility", "max_rhat", "min_ess", "divergences", "round_trips", "converged", "status", "findings", "peak_search"):
         if name in posterior.diagnostics:
@@ -94,15 +100,10 @@ def _equal_weight_draws(posterior, key):
 
 
 def _quantity_at(problem, z, quantity):
-    from mutatis.quantities.expressions import Context, evaluate_quantity
+    from mutatis.quantities.expressions import evaluate_quantity
 
     values, _ = problem.layout.constrain(z)
-    params = {k: v for k, v in values.items() if k in problem.system.parameters}
-    data = problem.data
-    first = data.start.first if problem.start == "data" else 0
-    series = {o.series: jnp.asarray(data.observed[first:, i]) for i, o in enumerate(problem.system.observations)}
-    series.update({name: jnp.asarray(v[first:]) for name, v in data.auxiliary.items()})
-    return evaluate_quantity(quantity, Context(problem.system, problem.solve(params), problem.observed, problem.outside, problem.start_state, series))
+    return evaluate_quantity(quantity, problem.context(values))
 
 
 def compare_with_reference(result: "Result", path: str | Path, reference_draws: int = 1000, standard_errors: float = 5.0,

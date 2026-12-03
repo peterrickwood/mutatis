@@ -1,0 +1,134 @@
+# MARTIN, the Reserve Bank of Australia's macroeconometric model, written from the online appendix of RDP 2019-07 (Ballantyne
+# and others 2019). So far an excerpt: the household sector's first equations, the real cash rate, and the rule for the cash
+# rate. Everything these blocks take from the rest of the model is fed from the data for now. Each block's
+# comment gives the appendix's equation number. Variables are in levels, as the workfile stores them; where the appendix
+# writes a lower-case name (a logarithm), the equation here takes the logarithm.
+#
+# Flat priors on the coefficients: the appendix's estimates are least squares, which is the peak under flat priors. A block's
+# `sample` is its estimation sample. Where the appendix and the model in the bank's public workfile differ (a dummy's date, which
+# interest rate, a sample's first quarter), the block follows the workfile, which is what the printed estimates come from, and
+# reference/README.md lists the difference.
+model: martin
+time: quarterly
+
+blocks:
+  consumption:                                     # (8), household consumption
+    inputs: [HDY, HNW, RCR, HCOE, HOY, LUR, TDLLA, TDLLPOP, TDLLHPP, DUM_RC]
+    outputs: [RC]
+    sample: {first: 1989Q1, last: 2018Q2}
+    parameters:
+      alpha0: {prior: flat}
+      gamma:  {prior: flat}
+      beta1:  {prior: flat}
+      alpha1: {prior: flat}
+      alpha2: {prior: flat}
+      alpha3: {prior: flat}
+      alpha4: {prior: flat}
+      sigma:  {prior: flat, domain: positive}
+    shocks:
+      e: normal(0, sigma)
+    equations:
+      - >-
+        d(log(RC)) = alpha0
+        + gamma * (log(RC(-1)) - beta1 * log(HDY(-1)) - (1 - beta1) * log(HNW(-2)) + 0.5 * RCR(-1) / 100)
+        + 0.15 * d(log(HCOE))
+        + alpha1 * d(log(HOY(-2))) + alpha2 * d(log(HNW(-1))) + alpha3 * d(LUR(-2)) / 100
+        + alpha4 * DUM_RC
+        + (1 - 0.15 - alpha1 - alpha2) * (TDLLA(-1) + TDLLPOP(-1) + TDLLHPP(-1))
+        + e
+
+  nominal_other_income:                            # (9), household non-labour income
+    inputs: [NY, NHCOE, NMR, TDLLA, TDLLPOP, TDLLHPP, PI_E]
+    outputs: [NHOY]
+    sample: {first: 1985Q1, last: 2018Q2}
+    parameters:
+      alpha0: {prior: flat}
+      gamma:  {prior: flat}
+      alpha1: {prior: flat}
+      sigma:  {prior: flat, domain: positive}
+    shocks:
+      e: normal(0, sigma)
+    equations:
+      - >-
+        d(log(NHOY)) = alpha0 + gamma * (log(NHOY(-1)) - log(NY(-1) - NHCOE(-1))) + alpha1 * d(NMR) / 100
+        + (TDLLA(-1) + TDLLPOP(-1) + TDLLHPP(-1) + PI_E / 400)
+        + e
+
+  other_income:                                    # (10), household other income
+    inputs: [NHOY, PC]
+    outputs: [HOY]
+    equations:
+      - "HOY = NHOY / PC"
+
+  nominal_disposable_income:                       # (11)
+    inputs: [NHCOE, NHOY]
+    outputs: [NHDY]
+    equations:
+      - "NHDY = NHCOE + NHOY"
+
+  disposable_income:                               # (12)
+    inputs: [NHDY, PC]
+    outputs: [HDY]
+    equations:
+      - "HDY = NHDY / PC"
+
+  nominal_saving:                                  # (13)
+    inputs: [NHDY, NC, KIDC]
+    outputs: [NHS]
+    equations:
+      - "NHS = NHDY - NC - KIDC"
+
+  saving_ratio:                                    # (14), in per cent
+    inputs: [NHS, NHDY, KIDC]
+    outputs: [NHSR]
+    equations:
+      - "NHSR = 100 * NHS / (NHDY - KIDC)"
+
+  real_cash_rate:                                  # (129)
+    inputs: [NCR, PTM]
+    outputs: [RCR]
+    equations:
+      - "RCR = 100 * (1 + NCR / 100) / (PTM / PTM(-4)) - 100"
+
+  cash_rate:                                       # (128), a rule with every coefficient given, none estimated
+    inputs: [RSTAR, PTM, LURGAP, LUR]
+    outputs: [NCR]
+    parameters:
+      target: {fixed: 2.5}                         # the inflation target, per cent a year
+      sigma:  {prior: flat, domain: positive}
+    shocks:
+      e: normal(0, sigma)
+    equations:
+      - >-
+        NCR = 0.7 * NCR(-1)
+        + 0.3 * (RSTAR + 2 * (PTM / PTM(-4) * 100 - 100) - target - 2 * LURGAP)
+        - (LUR - LUR(-2))
+        + e
+
+data:
+  rc:      {observes: RC}
+  nhoy:    {observes: NHOY}
+  hoy:     {observes: HOY}
+  nhs:     {observes: NHS}
+  nhsr:    {observes: NHSR}
+  nhdy:    {observes: NHDY}
+  hdy:     {observes: HDY}
+  rcr:     {observes: RCR}
+  ncr:     {observes: NCR}
+  hnw:     {feeds: HNW}
+  hcoe:    {feeds: HCOE}
+  lur:     {feeds: LUR}
+  tdlla:   {feeds: TDLLA}
+  tdllpop: {feeds: TDLLPOP}
+  tdllhpp: {feeds: TDLLHPP}
+  dum_rc:  {feeds: DUM_RC}
+  nhcoe:   {feeds: NHCOE}
+  ny:      {feeds: NY}
+  nc:      {feeds: NC}
+  kidc:    {feeds: KIDC}
+  pi_e:    {feeds: PI_E}
+  nmr:     {feeds: NMR}
+  pc:      {feeds: PC}
+  ptm:     {feeds: PTM}
+  rstar:   {feeds: RSTAR}
+  lurgap:  {feeds: LURGAP}

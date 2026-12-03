@@ -166,3 +166,81 @@ def test_what_it_refuses():
         build_problem(system, solver(system), data, route="by_block")
     identity = compile_model(load_model(shared))
     assert "second" in {b.block for b in build_problem(identity, solver(identity), data, route="by_block").at_data.blocks}
+
+
+def test_the_peak_under_flat_priors_is_the_least_squares_estimate(tmp_path):
+    """An equation that is not linear in its coefficients (g multiplies b), so the exact regression formula does not apply: the
+    peak method, with flat priors, gives the nonlinear least-squares estimate computed separately here; and a run stores the
+    peak beside each parameter's draws."""
+    import scipy.optimize as so
+
+    from mutatis.infer.estimate import estimate
+    from mutatis.infer.regression import NotApplicable
+    from mutatis.versions import run as runs
+
+    dataset, _, _, _ = _growth_data(n=80)
+    flat = GROWTH
+    for name in ("a", "g"):
+        flat = flat.replace(f'{name}: {{prior: "normal(0, 1)"}}', f"{name}: {{prior: flat}}")
+    flat = flat.replace('b: {prior: "normal(1, 0.5)"}', "b: {prior: flat}").replace('s: {prior: "half_normal(scale=1)"}', "s: {prior: flat, domain: positive}")
+    model = load_model(flat)
+    problem = prepare(model, dataset, route="by_block")
+    assert not problem.proper
+    with pytest.raises(NotApplicable, match="peak and mcmc"):
+        estimate(problem, jax.random.key(0))
+
+    C, Y, i = dataset.series["C"], dataset.series["Y"], np.arange(dataset.dates.index("2001Q1"), dataset.dates.index("2010Q4") + 1)
+    remainder = lambda c: np.log(C[i]) - np.log(C[i - 1]) - c[0] - c[1] * (np.log(C[i - 1]) - c[2] * np.log(Y[i - 1]))
+    least_squares = so.least_squares(remainder, [0.0, -0.1, 1.0], xtol=1e-15, ftol=1e-15, gtol=1e-15).x
+
+    result = runs.run(model, dataset, store=tmp_path, route="by_block", method="peak")
+    found = result.summary["parameters"]
+    np.testing.assert_allclose([found[f"spending.{k}"]["peak"] for k in "agb"], least_squares, rtol=1e-6)
+    assert result.run["method"] == "peak (normal approximation)" and "1 certified peak" in result.summary["status"]
+
+
+TWO_EQUATIONS = GROWTH.replace("""  total:
+    inputs: [C, G]
+    outputs: [D]
+    equations: ["D = C + G"]
+""", """  total:
+    inputs: [C, G]
+    outputs: [D]
+    parameters:
+      k: {prior: "normal(0, 5)"}
+      h: {prior: "normal(0, 5)"}
+      s: {prior: "half_normal(scale=5)"}
+    shocks: {e: "normal(0, s)"}
+    equations: ["D = k + h * (C + G) + e"]
+""")
+
+
+def test_blocks_that_share_no_unknowns_are_estimated_separately_and_put_together(tmp_path):
+    """Two estimated blocks with their own parameters: the problem falls into two parts, and estimating each alone gives the
+    same peak as estimating both at once. A parameter both blocks use, or a prior that names another block's parameter,
+    ties them into one part."""
+    from mutatis.infer.estimate import estimate
+    from mutatis.infer.mcmc import peak
+
+    dataset, _, _, _ = _growth_data(n=80)
+    dataset.series["D"][:] = 0.3 + 1.1 * (dataset.series["C"] + dataset.series["G"]) + 0.05 * np.random.default_rng(1).normal(size=80)
+    problem = prepare(load_model(TWO_EQUATIONS), dataset, route="by_block")
+    parts = problem.components()
+    assert [[u.name for u in part.layout.unknowns] for part in parts] == [[f"spending.{k}" for k in "agbs"], [f"total.{k}" for k in "khs"]]
+    assert [[b.block for b in part.at_data.stochastic] for part in parts] == [["spending"], ["total"]]
+    z = jnp.asarray(np.random.default_rng(2).normal(size=problem.size))
+    np.testing.assert_allclose(parts[0].log_posterior(z[:4]) + parts[1].log_posterior(z[4:]), problem.log_posterior(z), rtol=1e-12)
+
+    separately = estimate(problem, jax.random.key(0), method="peak")
+    at_once = peak(problem, jax.random.key(0))
+    assert "2 parts estimated separately" in separately.diagnostics["status"] and separately.particles.shape == (2000, 7)
+    np.testing.assert_allclose(separately.diagnostics["peak"], at_once.diagnostics["peak"], rtol=1e-5, atol=1e-7)
+    np.testing.assert_allclose(separately.particles.std(axis=0), at_once.particles.std(axis=0), rtol=0.15)
+
+    # a model-level parameter in one block's equation and in the prior of another block's parameter ties the two into one part
+    level = TWO_EQUATIONS.replace("blocks:\n", 'parameters:\n  w: {prior: "normal(0, 1)"}\nblocks:\n', 1)
+    in_one = level.replace("b * log(Y(-1))) + e", "b * log(Y(-1))) + w + e")
+    tied = in_one.replace('k: {prior: "normal(0, 5)"}', 'k: {prior: "normal(w, 5)"}')
+    names = lambda text: [[u.name for u in part.layout.unknowns] for part in prepare(load_model(text), dataset, route="by_block").components()]
+    assert names(in_one) == [["w"] + [f"spending.{k}" for k in "agbs"], [f"total.{k}" for k in "khs"]]
+    assert len(names(tied)) == 1 and len(names(tied)[0]) == 8

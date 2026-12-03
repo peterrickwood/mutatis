@@ -120,6 +120,44 @@ class Restriction:
 
 
 @dataclass(frozen=True)
+class Hold:
+    """One variable held on a path in a scenario, and the shock that adjusts to keep it there. The path is the variable's
+    baseline value times `scale` plus `add` (so the defaults hold it at baseline), for the scenario's first `periods` periods
+    (all of them if None)."""
+
+    variable: str
+    adjusting: str
+    add: float = 0.0
+    scale: float = 1.0
+    periods: int | None = None
+
+
+@dataclass(frozen=True)
+class Scenario:
+    """What is held at what values, and which shocks adjust to make that so (decision 91). The baseline is the model stepped
+    forward for `periods` periods with every shock at zero: from the state the data give just before `start` (a quarter), with
+    the outside variables' values from the data; or, with no `start`, from a state of zeros with outside variables at zero,
+    which serves a model whose steps are straight lines. The scenario is the same path with each held variable on its path,
+    one period at a time: nothing in the model anticipates what is held later."""
+
+    periods: int
+    start: str | None = None
+    hold: tuple[Hold, ...] = ()
+
+    def __post_init__(self):
+        object.__setattr__(self, "hold", tuple(self.hold))
+        if not isinstance(self.periods, int) or self.periods < 1:
+            raise ValueError("a scenario's periods is a whole number of at least 1")
+        if self.start is not None and not re.fullmatch(r"\d{4}Q[1-4]", str(self.start)):
+            raise ValueError(f"a scenario's start is a quarter such as 2019Q1, not {self.start!r}")
+        for h in self.hold:
+            if h.periods is not None and not (isinstance(h.periods, int) and 1 <= h.periods <= self.periods):
+                raise ValueError(f"{h.variable} is held for {h.periods!r} periods: a whole number from 1 to the scenario's {self.periods}")
+        if len({h.variable for h in self.hold}) != len(self.hold) or len({h.adjusting for h in self.hold}) != len(self.hold):
+            raise ValueError("each held variable, and each adjusting shock, may appear once in a scenario")
+
+
+@dataclass(frozen=True)
 class Model:
     name: str
     time: str = "quarterly"
@@ -130,6 +168,7 @@ class Model:
     blocks: dict[str, Block] = field(default_factory=dict)
     data: dict[str, DataLink] = field(default_factory=dict)
     restrictions: dict[str, Restriction] = field(default_factory=dict)
+    scenarios: dict[str, Scenario] = field(default_factory=dict)
 
     def __post_init__(self):
         object.__setattr__(self, "sets", {name: tuple(elements) for name, elements in self.sets.items()})

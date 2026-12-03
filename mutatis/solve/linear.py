@@ -31,14 +31,15 @@ from mutatis.numerics.linear_re import solve_backward, solve_forward_looking
 from mutatis.numerics.rootfind import find_root
 from mutatis.numerics.status import Status
 from mutatis.solve.long_run import complete_parameters
-from mutatis.solve.contract import GaussianNoise, LinearForm, SolvedModel
+from mutatis.solve.contract import LinearForm
+from mutatis.solve.noise import Noisy, noise_of, shock_covariance
 
 
 class SolveError(ValueError):
     pass
 
 
-class LinearSolved(SolvedModel):
+class LinearSolved(Noisy):
     status: jax.Array
     exact: tuple[bool, ...] = eqx.field(static=True)
     kappa: jax.Array
@@ -47,11 +48,6 @@ class LinearSolved(SolvedModel):
     R: jax.Array
     d: jax.Array
     Z: jax.Array
-    shock_dists: tuple
-    shock_positions: tuple[tuple[int, ...], ...] = eqx.field(static=True)
-    shock_shapes: tuple[tuple[int, ...], ...] = eqx.field(static=True)
-    error_dists: tuple
-    all_gaussian: bool = eqx.field(static=True)
     initial_mean: jax.Array | None
     initial_cov: jax.Array | None
 
@@ -60,55 +56,6 @@ class LinearSolved(SolvedModel):
 
     def observe(self, state):
         return self.d + self.Z @ state
-
-    def shock_log_prob(self, shocks):
-        total = jnp.zeros(())
-        for dist, positions, shape in zip(self.shock_dists, self.shock_positions, self.shock_shapes):
-            values = shocks[np.array(positions, dtype=int)].reshape(shape)
-            total = total + jnp.sum(dist.log_prob(values))
-        return total
-
-    def sample_shocks(self, key, n_periods):
-        k = sum(len(p) for p in self.shock_positions)
-        out = jnp.zeros((n_periods, k))
-        for dist, positions, shape, subkey in zip(self.shock_dists, self.shock_positions, self.shock_shapes, jax.random.split(key, len(self.shock_dists))):
-            draws = dist.sample(subkey, (n_periods,)) if dist.event_shape else dist.sample(subkey, (n_periods, *shape))
-            out = out.at[:, np.array(positions, dtype=int)].set(draws.reshape(n_periods, -1))
-        return out
-
-    def _slots(self):
-        return zip(self.shock_dists, (np.array(p, dtype=int) for p in self.shock_positions), self.shock_shapes)
-
-    def shocks_from_standard(self, standard):
-        shocks = jnp.zeros_like(standard)
-        for dist, index, shape in self._slots():
-            shocks = shocks.at[index].set(jnp.reshape(dist.from_standard(standard[index].reshape(shape)), -1))
-        return shocks
-
-    def standard_log_prob(self, standard):
-        return sum(jnp.sum(dist.standard().log_prob(standard[index].reshape(shape))) for dist, index, shape in self._slots())
-
-    def sample_standard(self, key, n_periods):
-        k = sum(len(p) for p in self.shock_positions)
-        out = jnp.zeros((n_periods, k))
-        for (dist, index, shape), subkey in zip(self._slots(), jax.random.split(key, len(self.shock_dists))):
-            standard = dist.standard()
-            draws = standard.sample(subkey, (n_periods,)) if standard.event_shape else standard.sample(subkey, (n_periods, *shape))
-            out = out.at[:, index].set(draws.reshape(n_periods, -1))
-        return out
-
-    def error_log_prob(self, observed, predicted):
-        total = jnp.zeros(())
-        for i, dist in enumerate(self.error_dists):
-            if dist is None:
-                continue
-            seen = ~jnp.isnan(observed[i])
-            total = total + jnp.where(seen, dist.log_prob(jnp.where(seen, observed[i] - predicted[i], 0.0)), 0.0)
-        return total
-
-    def sample_errors(self, key, n_periods):
-        columns = [jnp.zeros(n_periods) if dist is None else dist.sample(jax.random.fold_in(key, i), (n_periods,)) for i, dist in enumerate(self.error_dists)]
-        return jnp.stack(columns, axis=1) if columns else jnp.zeros((n_periods, 0))
 
     def initial_gaussian(self):
         return None if self.initial_mean is None else (self.initial_mean, self.initial_cov)
@@ -125,25 +72,6 @@ class LinearSolved(SolvedModel):
 
     def linear_form(self):
         return LinearForm(self.kappa, self.P, self.Q, self.R, self.d, self.Z)
-
-    def gaussian_noise(self):
-        if not self.all_gaussian:
-            return None
-        cov = shock_covariance(self.shock_dists, self.shock_positions, self.shock_shapes)
-        error_variance = jnp.array([0.0 if dist is None else dist.scale ** 2 for dist in self.error_dists]) if self.error_dists else jnp.zeros(0)
-        return GaussianNoise(cov, error_variance)
-
-
-def shock_covariance(shock_dists, positions, shapes):
-    """The covariance of one period's shocks, all normal with mean zero, over the flat shock vector."""
-    k = sum(len(p) for p in positions)
-    cov = jnp.zeros((k, k))
-    for dist, where, shape in zip(shock_dists, positions, shapes):
-        index = np.array(where, dtype=int)
-        block = dist.cov if isinstance(dist, MultivariateNormal) else jnp.diag(jnp.broadcast_to(jnp.asarray(dist.scale) ** 2, shape).reshape(-1))
-        cov = cov.at[np.ix_(index, index)].set(block)
-    return cov
-
 
 def steady_state(system: System, params: dict) -> tuple[jax.Array, jax.Array]:
     """The steady state of a system (values equal in every period, shocks zero), from the specification's `steady_state` values,
@@ -183,18 +111,10 @@ def solve_linear(system: System, params: dict) -> LinearSolved:
     status = jnp.where(found == Status.OK, status, found)
     status = jnp.where(completed == Status.OK, status, completed)
 
-    shock_dists, positions, shapes = [], [], []
-    for info in system.shocks.values():
-        shock_dists.append(info.distribution.build(params))
-        positions.append(tuple(int(i) for i in system.layout.shocks[info.key].positions.reshape(-1)))
-        shapes.append(info.shape)
-    error_dists = tuple(None if o.error is None else o.error.build(params) for o in system.observations)
-    all_gaussian = all(s.distribution.gaussian for s in system.shocks.values()) and all(o.error is None or o.error.gaussian for o in system.observations)
-
-    initial_mean, initial_cov = _initial(system, params, P, Q, kappa, m, all_gaussian, shock_dists, positions, shapes)
-    solved = LinearSolved(status, tuple(o.error is None for o in system.observations), kappa, P, Q, R, d, Z, tuple(shock_dists), tuple(positions),
-                          tuple(shapes), error_dists, all_gaussian, initial_mean, initial_cov)
-    return solved
+    noise = noise_of(system, params)
+    initial_mean, initial_cov = _initial(system, params, P, Q, kappa, m, noise["all_gaussian"], noise["shock_dists"], noise["shock_positions"], noise["shock_shapes"])
+    return LinearSolved(status=status, exact=tuple(o.error is None for o in system.observations), kappa=kappa, P=P, Q=Q, R=R, d=d, Z=Z,
+                        initial_mean=initial_mean, initial_cov=initial_cov, **noise)
 
 
 def _initial(system: System, params, P, Q, kappa, m, all_gaussian, shock_dists, positions, shapes):

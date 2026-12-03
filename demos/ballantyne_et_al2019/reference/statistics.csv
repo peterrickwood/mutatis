@@ -1,0 +1,3 @@
+block,equation,regressand,coefficients,r_squared,standard_error_of_regression,durbin_watson
+consumption,8,d(log(rc)),7,0.32,0.006,2.17
+nominal_other_income,9,d(log(nhoy)),3,0.17,0.052,2.56

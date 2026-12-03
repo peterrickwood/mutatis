@@ -1,0 +1,10 @@
+# The public workfile of MARTIN, the Reserve Bank of Australia's macroeconometric model (Ballantyne and others 2019, RBA Research
+# Discussion Paper 2019-07, supplementary information): every series in it, quarterly, under its name in lower case. The
+# published equations were estimated on these series, except about twenty that the public version replaces with simulated
+# data (listed in the archive's read-me). Not stored here: the read-me allows academic and personal use only.
+source:
+  url: https://www.rba.gov.au/publications/rdp/2019/2019-07/rdp-2019-07-supplementary-information.zip
+  sha256: "0d512ed2fa819af132730614805e9950fbf12506af2343aab5a9af6fc03c85ea"
+  member: martin_public.wf1
+sample: {first: 1959Q3, last: 2019Q1}
+attribution: "Reserve Bank of Australia: Ballantyne, Cusbert, Evans, Guttmann, Hambur, Hamilton, Kendall, McCririck, Nodari and Rees (2019), 'MARTIN Has Its Place: A Macroeconometric Model of the Australian Economy', RDP 2019-07, supplementary information. For academic and personal use only; cite the paper."

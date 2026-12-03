@@ -44,6 +44,13 @@ def diff(a: Model, b: Model) -> list[e.Edit]:
             if name in a.restrictions:
                 out.append(e.RemoveRestriction(name))
             out.append(e.AddRestriction(name, restriction))
+    for name in a.scenarios.keys() - b.scenarios.keys():
+        out.append(e.RemoveScenario(name))
+    for name, scenario in b.scenarios.items():
+        if a.scenarios.get(name) != scenario:
+            if name in a.scenarios:
+                out.append(e.RemoveScenario(name))
+            out.append(e.AddScenario(name, scenario))
     return out
 
 

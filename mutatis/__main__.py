@@ -14,7 +14,7 @@ from pathlib import Path
 
 import yaml
 
-METHODS = ["auto", "smc", "nuts", "mcmc", "exact_regression"]   # 'auto' and every sampler of mutatis.infer.estimate (a test keeps them in step)
+METHODS = ["auto", "smc", "nuts", "mcmc", "exact_regression", "peak"]   # 'auto' and every sampler of mutatis.infer.estimate (a test keeps them in step)
 
 
 def main(argv=None) -> int:

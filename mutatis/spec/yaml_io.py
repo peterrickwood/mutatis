@@ -10,7 +10,7 @@ from typing import Any
 
 import yaml
 
-from mutatis.spec.model import Block, DataLink, Model, Parameter, Restriction, Shock, block_key, parse_block_key
+from mutatis.spec.model import Block, DataLink, Hold, Model, Parameter, Restriction, Scenario, Shock, block_key, parse_block_key
 
 _SHOCK_KEY = re.compile(r"^\s*([A-Za-z_]\w*)\s*(?:\[\s*([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s*\])?\s*$")
 _RANGE = re.compile(r"^\s*(-?\d+)\s*\.\.\s*(-?\d+)\s*$")
@@ -97,8 +97,32 @@ def data_link_from_dict(where: str, value: dict) -> DataLink:
         raise SpecError(f"{where}: {error}") from None
 
 
+def scenario_from_dict(where: str, value: dict) -> Scenario:
+    _check_keys(where, value, {"periods", "start", "hold"})
+    holds = []
+    for i, hold in enumerate(value.get("hold") or ()):
+        _check_keys(f"{where}.hold[{i}]", hold, {"variable", "adjusting", "add", "scale", "periods"})
+        if "variable" not in hold or "adjusting" not in hold:
+            raise SpecError(f"{where}.hold[{i}]: give the variable held and the shock adjusting")
+        holds.append(Hold(str(hold["variable"]), str(hold["adjusting"]), float(hold.get("add", 0.0)), float(hold.get("scale", 1.0)), hold.get("periods")))
+    try:
+        return Scenario(periods=value.get("periods"), start=_text(value.get("start")), hold=tuple(holds))
+    except ValueError as error:
+        raise SpecError(f"{where}: {error}") from None
+
+
+def scenario_to_dict(scenario: Scenario) -> dict:
+    out: dict[str, Any] = {"periods": scenario.periods}
+    if scenario.start is not None:
+        out["start"] = scenario.start
+    if scenario.hold:
+        out["hold"] = [{"variable": h.variable, "adjusting": h.adjusting, **({"add": h.add} if h.add != 0.0 else {}), **({"scale": h.scale} if h.scale != 1.0 else {}),
+                        **({"periods": h.periods} if h.periods is not None else {})} for h in scenario.hold]
+    return out
+
+
 def model_from_dict(value: dict) -> Model:
-    _check_keys("model", value, {"model", "time", "sets", "calendar", "expectations", "parameters", "blocks", "data", "restrictions"})
+    _check_keys("model", value, {"model", "time", "sets", "calendar", "expectations", "parameters", "blocks", "data", "restrictions", "scenarios"})
     blocks = {}
     for key, block in (value.get("blocks") or {}).items():
         name, over = parse_block_key(key)
@@ -115,7 +139,8 @@ def model_from_dict(value: dict) -> Model:
                  calendar={k: str(v) for k, v in (value.get("calendar") or {}).items()}, expectations=str(value.get("expectations", "rational")),
                  parameters={k: parameter_from_dict(f"parameters.{k}", v) for k, v in (value.get("parameters") or {}).items()},
                  blocks=blocks, data={str(k): data_link_from_dict(f"data.{k}", v) for k, v in (value.get("data") or {}).items()},
-                 restrictions=restrictions)
+                 restrictions=restrictions,
+                 scenarios={str(k): scenario_from_dict(f"scenarios.{k}", v) for k, v in (value.get("scenarios") or {}).items()})
 
 
 def load_model(text: str) -> Model:
@@ -187,6 +212,8 @@ def model_to_dict(model: Model) -> dict:
         out["data"] = {k: data_link_to_dict(v) for k, v in model.data.items()}
     if model.restrictions:
         out["restrictions"] = {k: {"quantity": r.quantity, "require": r.require} for k, r in model.restrictions.items()}
+    if model.scenarios:
+        out["scenarios"] = {k: scenario_to_dict(v) for k, v in model.scenarios.items()}
     return out
 
 

@@ -6,6 +6,9 @@ The same expressions serve restrictions ("this must be at least zero"), reports 
     shock_equation(eps[policy], y[cpi])             the coefficient on a variable in the equation that defines a shock: the
                                                     entry of the inverse of the impact matrix (needs every series observed exactly)
     shock_estimate(eps[policy])                     that shock in each period, read off the data
+    scenario(cash_rate_rise, y[gdp])                a variable's path in a scenario of the specification, period by period
+    baseline(cash_rate_rise, y[gdp])                and its path on that scenario's baseline (so that a response is their
+                                                    difference, or 100 * (scenario(..) / baseline(..) - 1) in per cent)
     data(proxy)                                     a data series, over the periods the model explains
     correlation(a, b)                               the correlation of two series, over periods where both are present
     abs, max, min, + - * /, and max(j in shocks except policy: ...)
@@ -13,7 +16,7 @@ The same expressions serve restrictions ("this must be at least zero"), reports 
 Variables are named as in the model (y[gdp]); shocks by their name without the block (eps[policy]), which must be unique.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import jax.numpy as jnp
 
@@ -40,6 +43,8 @@ class Context:
     outside: jnp.ndarray
     start_state: jnp.ndarray | None
     series: dict  # every data series by name, over the periods the model explains
+    data: object = None                          # the arranged data, whole (scenarios read their starting state from it)
+    scenario_paths: dict = field(default_factory=dict)   # each scenario's paths, computed once for this context
 
 
 def _label(expr: Expr) -> str:
@@ -58,11 +63,12 @@ def variable_index(system: System, expr: Expr) -> int:
 
 
 def shock_index(system: System, expr: Expr) -> int:
-    label = _label(expr)
-    matches = [i for i, full in enumerate(system.shock_labels) if full == label or full.split(".", 1)[-1] == label]
-    if len(matches) != 1:
-        raise QuantityError(f"{label} matches {len(matches)} shocks of the model; it must match exactly one")
-    return matches[0]
+    from mutatis.quantities.scenario import ScenarioError, shock_position
+
+    try:
+        return shock_position(system, _label(expr))
+    except ScenarioError as error:
+        raise QuantityError(str(error)) from None
 
 
 def observation_index(system: System, variable: int) -> int:
@@ -117,6 +123,14 @@ def _evaluate(expr: Expr, ctx: Context):
                 raise QuantityError("shock_estimate needs the starting state read from the data")
             shocks, _ = recover_shocks(ctx.solved, ctx.observed, ctx.outside, ctx.start_state)
             return shocks[:, shock_index(system, shock)]
+        case Call(func=("scenario" | "baseline") as which, args=(Name(id=name), variable)):
+            from mutatis.quantities.scenario import scenario_paths
+
+            if name not in system.scenarios:
+                raise QuantityError(f"the specification has no scenario {name!r}")
+            if name not in ctx.scenario_paths:
+                ctx.scenario_paths[name] = scenario_paths(system, ctx.solved, system.scenarios[name], ctx.data)
+            return ctx.scenario_paths[name][which == "scenario"][:, variable_index(system, variable)]
         case Call(func="data", args=(Name(id=series),)):
             if series not in ctx.series:
                 raise QuantityError(f"no data series {series!r}")

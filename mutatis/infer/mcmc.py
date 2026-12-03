@@ -104,6 +104,7 @@ DETECTION_CONFIDENCE = 0.95
 SEARCH_SHARE = 0.1            # at most this share of max_seconds goes to the search, whatever it has found
 LBFGS_ITERATIONS, LBFGS_LINE_SEARCH = 200, 50
 NEWTON_STEPS = 20             # Newton steps after L-BFGS, to certify a peak
+SADDLE_STEPS = 500            # the same, for a climb allowed to step through points that are not concave (the peak method)
 PEAK_TOLERANCE = 1e-8         # certified when half the Newton decrement (the predicted further rise in log density) is below this
 SAME_PEAK = 0.01              # certified points closer than this (squared distance in the peak's standard deviations) coincide
 ESCALATE_AFTER = 1000         # warm-up scans in slow windows after which chains that still disagree get a ladder
@@ -270,12 +271,53 @@ def _mcmc(problem, key, step, rungs, reference, starts, precision, max_seconds, 
     d |= {"hardware": hw, "processes": len(runner), "process_notes": list(runner.executor.notes), "starts": starts,
           "starts_used": search.n_starts if search else (min(R, PATHFINDER_RUNS) if starts == "pathfinder" else 0),
           "peaks_found": search.n_peaks if found else None, "peaks_that_matter": len(search.matter) if found else None,
+          "peak": search.points[0].tolist() if found and search.n_peaks else None,
           "search": search.summary() if search else None, "peak_search": _search_statement(search, starts, getattr(problem, "proper", True)),
           "ladder_used": d["rungs"] > 1, "ladder_reason": reason, "escalated": earlier is not None, "seconds": time.monotonic() - clock,
           "timings": timings | d["timings"]}
     if not d["converged"]:
         warnings.warn(f"NOT CONVERGED — RESULTS ARE SUSPECT: {d['status']}", NotConvergedWarning, stacklevel=3)
     return result
+
+
+def peak(problem, key, n_draws: int = 2000, max_seconds: float = 600.0, processes: int = 1) -> Posterior:
+    """The peaks of the posterior density and the normal approximation at them (Laplace's). No chains are run.
+
+    This is the general sampler's own peak search, alone: climbs from starting draws (prior draws; standard normal draws of the
+    unconstrained unknowns when the prior is improper), each end point certified a peak or not (`_climb_one`), until
+    `SEARCH_STARTS` climbs have been made from starts where the density is finite, or `max_seconds`. Unlike the sampler's, its
+    climbs step through points where the density does not fall in every direction (`through_saddles`). The draws returned come
+    from the normal approximations at the peaks that matter, each in proportion to its share by that approximation, so their
+    spread is right only as far as the posterior is normal around its peaks. It works with flat priors, where it gives the
+    least-squares or maximum-likelihood estimate as the peak.
+
+    Diagnostics: `peak`, the highest certified peak (the unconstrained unknowns; for an unknown with a restricted range that
+    is the peak of its transformed value's density, not of its own), its log density, and the search's account of itself.
+    Raises if no climb ends at a certified peak."""
+    clock = time.monotonic()
+    if not getattr(problem, "gradient_ready", True):
+        raise MCMCError("this problem has unknowns that cannot be moved (a rotation, or no prior); use the exact formula")
+    if not isinstance(processes, int) or processes < 1 or not max_seconds > 0 or n_draws < 1:
+        raise MCMCError("processes and n_draws are whole numbers of at least 1, and max_seconds is positive")
+    log_target = lambda z: problem.log_prior(z) + problem.log_likelihood(z)
+    logp_batch = jax.jit(jax.vmap(log_target))
+    executor = Workers(usable_cpus()[:processes]) if processes > 1 else Local()
+    key_search, key_peak, key_draws = jax.random.split(key, 3)
+    try:
+        search = _Climber(problem, log_target, logp_batch, _Runner(executor), through_saddles=True).search(key_search, time.time() + max_seconds, free_until=time.time())
+    finally:
+        executor.close()
+    statement = _search_statement(search, "search", getattr(problem, "proper", True))
+    if not search.n_peaks:
+        raise MCMCError(f"no peak found: {search.skipped or statement}")
+    order, shares = search.matter, search.shares
+    which = np.asarray(jax.random.choice(key_peak, len(order), (n_draws,), p=jnp.asarray(shares[order] / shares[order].sum())))
+    noise = np.asarray(jax.random.normal(key_draws, (n_draws, problem.size)))
+    particles = search.points[order][which] + np.einsum("nij,nj->ni", np.linalg.cholesky(search.covs[order])[which], noise)
+    diagnostics = {"peak": search.points[0].tolist(), "peak_log_density": float(search.values[0]), "peaks_found": search.n_peaks,
+                   "peaks_that_matter": len(order), "search": search.summary(), "peak_search": statement, "seconds": time.monotonic() - clock,
+                   "status": f"{search.n_peaks} certified peak{'s' if search.n_peaks != 1 else ''}; the draws are from the normal approximation there, not from the posterior"}
+    return Posterior(particles, np.full(n_draws, 1.0 / n_draws), None, "peak (normal approximation)", diagnostics)
 
 
 def nuts(problem, key, n_chains: int = 4, precision: float = 0.05, max_seconds: float = 3600.0, processes="auto") -> Posterior:
@@ -409,7 +451,7 @@ def _fitted_reference(mean, cov, variance_inflation: float = 4.0) -> Reference:
 
 # ------------------------------------------------------------------------------------------------------------ peak search
 
-def _climb_one(log_target):
+def _climb_one(log_target, through_saddles: bool = False):
     """Climbs from x0 to the nearest peak: L-BFGS, then Newton steps (each the full step, halved until the density rises by at
     least a quarter of the rise the curvature predicts) until the end point is certified a peak or a step fails. Certified:
     minus the Hessian is positive definite (the density falls in every direction) and half the Newton decrement (the further
@@ -423,15 +465,26 @@ def _climb_one(log_target):
 
     Written to hold little memory (decision 76): the climbs of a batch run one after another, not together; the Hessian is
     computed `HESSIAN_BATCH` directions at a time; and the Newton step appears once in the program (XLA copies the code of
-    every place a function is called)."""
+    every place a function is called).
+
+    `through_saddles` (the peak method only, for now: parked item 10): where the density does not fall in every direction, a
+    climb does not stop. It steps along the Newton direction with each curvature replaced by its size (so it moves uphill
+    along the directions that curve upward too), for up to `SADDLE_STEPS` steps in all. What is certified does not change."""
     grad, hess = jax.grad(log_target), hessian(log_target, HESSIAN_BATCH)
     fractions = 0.5 ** jnp.arange(12)
+    most_steps = SADDLE_STEPS if through_saddles else NEWTON_STEPS
 
     def newton(x):
         g, H = grad(x), hess(x)
-        L = jnp.linalg.cholesky(-0.5 * (H + H.T))           # not finite unless minus the Hessian is positive definite
+        A = -0.5 * (H + H.T)
+        L = jnp.linalg.cholesky(A)                          # not finite unless minus the Hessian is positive definite
+        concave = jnp.all(jnp.isfinite(L))
         direction = jax.scipy.linalg.cho_solve((L, True), g)
-        return direction, g @ direction, jnp.all(jnp.isfinite(L)), L
+        if through_saddles:
+            sizes, vectors = jnp.linalg.eigh(jnp.where(jnp.isfinite(A), A, 0.0))
+            sizes = jnp.maximum(jnp.abs(sizes), 1e-10 * jnp.max(jnp.abs(sizes)) + 1e-300)
+            direction = jnp.where(concave, direction, vectors @ ((vectors.T @ g) / sizes))
+        return direction, g @ direction, concave, L
 
     def climb(x0):
         x = minimize_lbfgs(lambda x: -log_target(x), x0, maxiter=LBFGS_ITERATIONS, maxls=LBFGS_LINE_SEARCH)[0].params
@@ -445,7 +498,7 @@ def _climb_one(log_target):
             # step and once before the first.
             x, fx, _, _, _, _, k, stuck, _ = s
             direction, decrement, concave, L = newton(x)
-            go_on = concave & (decrement / 2 >= PEAK_TOLERANCE) & (k < NEWTON_STEPS) & ~stuck
+            go_on = ((concave & (decrement / 2 >= PEAK_TOLERANCE)) | (through_saddles & ~concave & jnp.isfinite(decrement))) & (k < most_steps) & ~stuck
 
             def step(_):
                 trial = x + fractions[:, None] * direction
@@ -586,8 +639,8 @@ def _search_statement(search: "_Search | None", starts: str, proper: bool) -> st
 class _Climber:
     """Climbs to peaks (`_climb_one`) through the runner, and groups the certified ones."""
 
-    def __init__(self, problem, log_target, logp_batch, runner):
-        self.problem, self.log_target, self.logp_batch, self.runner = problem, log_target, logp_batch, runner
+    def __init__(self, problem, log_target, logp_batch, runner, through_saddles: bool = False):
+        self.problem, self.log_target, self.logp_batch, self.runner, self.through_saddles = problem, log_target, logp_batch, runner, through_saddles
         self.d, self.proper = problem.size, getattr(problem, "proper", True)
         self._draw = jax.jit(jax.vmap(problem.draw_prior)) if self.proper else None
         self._seconds = None   # the last calls' time per climb
@@ -598,7 +651,7 @@ class _Climber:
         `deadline` (wall-clock time) checked between calls. Returns how many of the points (the first ones) were reached
         before the deadline, and their climbs' end points, log densities, certificates and covariances."""
         points = np.asarray(points, dtype=float).reshape(-1, self.d)
-        self.runner.ensure("climb", _climb_one(self.log_target), np.zeros((SEARCH_BATCH, self.d)), np.int64(1))
+        self.runner.ensure("climb", _climb_one(self.log_target, self.through_saddles), np.zeros((SEARCH_BATCH, self.d)), np.int64(1))
         size = _call_sizes(SEARCH_BATCH, self._seconds)[0]
         groups = [points[i:i + size] for i in range(0, len(points), size)]
         calls = [[np.concatenate([g, np.zeros((SEARCH_BATCH - len(g), self.d))]), np.int64(len(g))] for g in groups]

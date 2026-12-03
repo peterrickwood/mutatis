@@ -40,6 +40,7 @@ class BlockAtData:
     outputs: np.ndarray           # positions of its outputs among the variables
     shock_keys: tuple[str, ...]
     shock_positions: np.ndarray   # positions of its shocks in the flat shock vector, in the order of `shock_keys`
+    parameters: tuple[str, ...]   # the parameters its equations and its shocks' distributions refer to
     periods: np.ndarray           # the periods it uses, counted from the first period the model explains
     residual: Callable            # (now, lag, shocks, outside, params) -> its equations' rows
 
@@ -95,7 +96,7 @@ def read_at_data(system: System, data: Arranged) -> AtData:
             usable[order[sample_last] + 1:] = False
         if len(positions) and not usable.any():
             raise NotReadable(f"block {label} has no period in which every value its equations need is present")
-        blocks.append(BlockAtData(label, outputs, uses.shocks, positions, np.flatnonzero(usable), system.block_residual(label)))
+        blocks.append(BlockAtData(label, outputs, uses.shocks, positions, uses.parameters, np.flatnonzero(usable), system.block_residual(label)))
     return AtData(tuple(dates), np.nan_to_num(now), np.nan_to_num(previous), np.nan_to_num(outside), tuple(blocks))
 
 

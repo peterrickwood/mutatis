@@ -202,6 +202,20 @@ def test_a_climb_certifies_peaks_and_rejects_saddles_and_unfinished_points():
         assert not part[3:].any()
 
 
+def test_a_climb_allowed_through_saddles_goes_on_where_the_density_does_not_fall_in_every_direction():
+    """f(g, b) = -(g b - 1)^2 - (g - 2)^2, the shape of an equation in which two coefficients multiply: one peak, at (2, 0.5); a
+    saddle at (0, -2); and near g = 0 the density hardly depends on b. From (0.001, 50) the sampler's climb stops, not certified,
+    where the density still rises in one direction; the climb the peak method uses goes on to the peak. Exactly at the saddle
+    neither can move, and neither certifies it."""
+    f = lambda z: -(z[0] * z[1] - 1.0) ** 2 - (z[0] - 2.0) ** 2
+    starts = np.array([[0.0, -2.0], [1e-3, 50.0], [3.0, 3.0], [-2.0, 1.0]] + [[0.0, 0.0]] * 4)
+    plain, through = (compile_program(_climb_one(f, option), np.zeros((8, 2)), np.int64(8))(starts, np.int64(4)) for option in (False, True))
+    assert np.asarray(plain[2])[:4].tolist() == [False, False, True, True]
+    assert np.asarray(through[2])[:4].tolist() == [False, True, True, True]
+    np.testing.assert_allclose(np.asarray(through[0])[1:4], [[2.0, 0.5]] * 3, atol=1e-4)
+    np.testing.assert_array_equal(np.asarray(through[0])[0], [0.0, -2.0])
+
+
 def test_a_climb_from_a_start_without_a_density_goes_nowhere():
     """Where the density is not finite (a model without a solution there), nothing is tried: the start comes back, not
     certified, with minus infinity, so the search can tell it from a climb that failed."""
@@ -625,3 +639,23 @@ def test_single_rung_nuts_with_sampled_shocks_agrees_with_the_kalman_route():
         # Both are Monte Carlo estimates; allow 5 standard errors of the difference, with effective sizes taken conservatively.
         standard_error = np.sqrt(a.var() / 500 + b.var() / 500)
         assert abs(a.mean() - b.mean()) < 5 * standard_error, f"{name}: {a.mean():.3f} against {b.mean():.3f}"
+
+
+def test_the_peak_method_is_the_search_alone_with_the_normal_approximation():
+    """On a normal target the peak is the posterior mean and the normal approximation is the posterior itself; on two peaks the
+    draws are shared between them as the approximation at each says."""
+    from mutatis.infer.mcmc import peak
+
+    target = NormalMean(np.array([1.0, -2.0]) + np.random.default_rng(0).normal(size=(30, 2)))
+    posterior = peak(target, jax.random.key(0), n_draws=4000)
+    d = posterior.diagnostics
+    assert posterior.method == "peak (normal approximation)" and d["peaks_found"] == 1 and "converged" not in d
+    np.testing.assert_allclose(d["peak"], target.post_mean, atol=1e-8)
+    sd = np.sqrt(target.post_var)                                # the draws are independent: 5 standard errors of 4,000
+    assert np.all(np.abs(posterior.particles.mean(axis=0) - target.post_mean) < 5 * sd / np.sqrt(4000))
+    assert np.all(np.abs(posterior.particles.std(axis=0) - sd) < 5 * sd / np.sqrt(2 * 4000))
+
+    two = peak(TwoPeaks(), jax.random.key(1), n_draws=4000)
+    assert two.diagnostics["peaks_found"] == 2 and abs(float(np.mean(two.particles > 0)) - 0.7) < 0.05
+    # the higher peak: the likelihood's at 3 (width 0.3), pulled towards zero by the N(0, 5^2) prior
+    np.testing.assert_allclose(two.diagnostics["peak"], [3.0 / (1.0 + 0.3**2 / 5.0**2)], atol=1e-6)

@@ -15,7 +15,7 @@ from dataclasses import asdict, dataclass, fields, replace
 from typing import Any, ClassVar
 
 from mutatis.spec.expr import parse_expression
-from mutatis.spec.model import Block, DataLink, Model, Parameter, Restriction, block_key, parse_block_key, port, split_target
+from mutatis.spec.model import Block, DataLink, Model, Parameter, Restriction, Scenario, block_key, parse_block_key, port, split_target
 from mutatis.spec.numbers import numbers_in
 
 
@@ -51,6 +51,8 @@ class Edit:
                 value = yaml_io.parameter_to_dict(value)
             elif isinstance(value, Restriction):
                 value = asdict(value)
+            elif isinstance(value, Scenario):
+                value = yaml_io.scenario_to_dict(value)
             elif isinstance(value, tuple):
                 value = [list(v) if isinstance(v, tuple) else v for v in value]
             if value is not None:
@@ -83,6 +85,8 @@ def edit_from_dict(value: dict) -> Edit:
             args[f.name] = yaml_io.parameter_from_dict(f"{op}.{f.name}", args[f.name])
         elif f.type in ("Restriction", Restriction):
             args[f.name] = Restriction(**args[f.name])
+        elif f.type in ("Scenario", Scenario):
+            args[f.name] = yaml_io.scenario_from_dict(f"{op}.{f.name}", args[f.name])
         elif isinstance(args[f.name], list):
             args[f.name] = tuple(tuple(v) if isinstance(v, list) else v for v in args[f.name])
     return cls(**args)
@@ -463,6 +467,29 @@ class RemoveRestriction(Edit):
         if self.name not in model.restrictions:
             raise EditError(f"remove_restriction: no restriction {self.name!r}")
         return replace(model, restrictions={k: v for k, v in model.restrictions.items() if k != self.name})
+
+
+@dataclass(frozen=True)
+class AddScenario(Edit):
+    op: ClassVar[str] = "add_scenario"
+    name: str
+    scenario: Scenario
+
+    def apply(self, model):
+        if self.name in model.scenarios:
+            raise EditError(f"add_scenario: {self.name!r} already exists")
+        return replace(model, scenarios={**model.scenarios, self.name: self.scenario})
+
+
+@dataclass(frozen=True)
+class RemoveScenario(Edit):
+    op: ClassVar[str] = "remove_scenario"
+    name: str
+
+    def apply(self, model):
+        if self.name not in model.scenarios:
+            raise EditError(f"remove_scenario: no scenario {self.name!r}")
+        return replace(model, scenarios={k: v for k, v in model.scenarios.items() if k != self.name})
 
 
 # Helpers --------------------------------------------------------------------------------------------------------------------

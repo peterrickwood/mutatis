@@ -4,7 +4,7 @@ Questions raised in discussion and set aside, to come back to. When one is settl
 [decisions.md](decisions.md) or [PLAN.md](../../PLAN.md) and remove it here.
 
 Agreed 2026-12-01: items 2, 4, 5, 6 and 9 (the general approach to sampling, optimisation and estimation) are taken up
-together after the demonstrations are done, not before.
+together after the demonstrations are done, not before. Item 10 joins them (2026-12-03).
 
 1. **How the forward-looking solve reports failure (parked 2026-11-26).** Counting the model's roots, to tell "no stable
    solution" from "many stable solutions", is 85 to 90% of the solve's time: the complex eigenvalues of a 2n × 2n matrix (40
@@ -251,5 +251,27 @@ together after the demonstrations are done, not before.
    whether the sampler should tell a trajectory that left the solvable region (the density not finite) from one whose energy
    broke down where the density is finite, and report each; what share of either is a finding; whether to check for bias at an
    edge with a sampler that does not use trajectories.
+
+10. **The peak method, and climbs that step through saddles (built "for now" 2026-12-03, decision 90; for the optimisation
+   discussion with items 2, 4, 5, 6 and 9).** MARTIN's equations are estimated by least squares, which is the posterior peak
+   under flat priors, and some are not linear in their coefficients, so the exact formula does not apply. The peak method
+   (`mutatis.infer.mcmc.peak`) is the sampler's own search run alone, with draws from the normal approximation at the peaks
+   it certifies. What was found on the first equation tried (household consumption, 8 unknowns, flat priors): with the
+   sampler's climb as it is, none of 16 climbs from standard normal starts ended at a certified peak. L-BFGS (200 iterations)
+   stopped with gradients of 50 to 40,000 at points where the density still rises in one direction, and the Newton stage
+   stops at such points by design. The curvatures there span nine orders of magnitude (0.1 to 1e8), and near a zero
+   adjustment coefficient the density does not depend on the long-run coefficient it multiplies. So the peak method's climbs
+   carry an option, `through_saddles`: at a point that is not concave they step along the Newton direction with each
+   curvature replaced by its size, for up to 500 steps. With it 7 of 8 climbs ended at the same certified peak, the
+   least-squares estimate; the eighth ran along the zero-adjustment line to a long-run coefficient of 1,088, not certified.
+   The sampler's own search does not use the option. To settle: whether the sampler's search should use it (on the toy
+   equation in logs of `tests/infer/test_at_data.py` it certifies 12 of 16 climbs against 7); where climbs should start
+   when the prior is improper (standard normal draws of the unconstrained unknowns are arbitrary: here they put the shock's
+   size near 1 where the answer is 0.005; EViews takes starting values); whether unknowns should be rescaled before
+   climbing; whether to use that most coefficients enter as a straight line once the few that multiply others are fixed;
+   that the certificate can pass far out on a ridge that never comes down (seen on a test function, a point 2 million
+   away); that the peak reported is the peak in the sampler's coordinates, which for an unknown with a restricted range is
+   not the peak of its own density; and whether the normal approximation's draws should be offered as a posterior at all
+   (the summary marks them, and reports no convergence).
 
 Also deferred, recorded elsewhere: the written report on the replication of Read (2022) (PLAN.md, end of stage 1).

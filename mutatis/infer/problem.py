@@ -20,7 +20,7 @@ under the prior).
 
 import math
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import jax
 import jax.numpy as jnp
@@ -28,7 +28,8 @@ import numpy as np
 
 from mutatis import _jax_config  # noqa: F401
 from mutatis.compile.distributions import DistributionSpec
-from mutatis.compile.system import System
+from mutatis.compile.symbols import PARAMETER
+from mutatis.compile.system import System, references
 from mutatis.dist.domains import Domain, Real
 from mutatis.infer import at_data, routes
 from mutatis.measure.data import Arranged
@@ -81,7 +82,7 @@ class UnknownLayout:
 
 class PosteriorProblem:
     def __init__(self, system: System, solve: Callable[[dict], SolvedModel], data: Arranged, route: str, start: str, layout: UnknownLayout,
-                 observed, outside, start_state, apply_restrictions: bool = True):
+                 observed, outside, start_state, apply_restrictions: bool = True, at_data_blocks: tuple[str, ...] | None = None):
         self.system, self.solve, self.data, self.route, self.start, self.layout = system, solve, data, route, start, layout
         self.observed, self.outside, self.start_state = observed, outside, start_state
         self.apply_restrictions = apply_restrictions
@@ -96,6 +97,9 @@ class PosteriorProblem:
             self.restrictions.append((parse_expression(quantity), _SIGN[op], bound))
         first = _first_period(system, data, route, start)
         self.at_data = at_data.read_at_data(system, data) if route == "by_block" else None
+        self.at_data_blocks = at_data_blocks
+        if at_data_blocks is not None:   # one part of a likelihood that is a product over blocks (`components`)
+            self.at_data = replace(self.at_data, blocks=tuple(b for b in self.at_data.blocks if b.block in at_data_blocks))
         self.series = {o.series: jnp.asarray(data.observed[first:, i]) for i, o in enumerate(system.observations)}
         self.series.update({name: jnp.asarray(values[first:]) for name, values in data.auxiliary.items()})
         self.gradient_ready = all(u.domain.has_transform for u in layout.unknowns) and not self.no_prior_unknowns
@@ -104,7 +108,7 @@ class PosteriorProblem:
     def size(self) -> int:
         return self.layout.size
 
-    def with_fixed(self, values: dict, apply_restrictions: bool = True) -> "PosteriorProblem":
+    def with_fixed(self, values: dict, apply_restrictions: bool = True, at_data_blocks: tuple[str, ...] | None = None) -> "PosteriorProblem":
         """The same problem with some unknowns held at given values (and, optionally, its restrictions not applied)."""
         unknowns, offset = [], 0
         for u in self.layout.unknowns:
@@ -113,7 +117,45 @@ class PosteriorProblem:
                 offset += u.size
         layout = UnknownLayout(tuple(unknowns), {**self.layout.fixed, **{k: jnp.asarray(v) for k, v in values.items()}})
         return PosteriorProblem(self.system, self.solve, self.data, self.route, self.start, layout, self.observed, self.outside, self.start_state,
-                                apply_restrictions)
+                                apply_restrictions, self.at_data_blocks if at_data_blocks is None else at_data_blocks)
+
+    def components(self) -> list["PosteriorProblem"]:
+        """The parts this problem falls into, each a problem of its own that can be estimated alone: when the likelihood is
+        computed block by block it is a product over blocks, and the prior a product over unknowns, so unknowns that no
+        block's part of the likelihood, and no prior, ties together have independent posteriors. The other unknowns are
+        held at placeholder values in each part, where nothing uses them. One part (this problem) on any other route, or
+        when restrictions tie the unknowns together."""
+        if self.route != "by_block" or self.restrictions or len(self.layout.unknowns) < 2:
+            return [self]
+        names = [u.name for u in self.layout.unknowns]
+        group = {name: name for name in names}
+
+        def find(name):
+            while group[name] != name:
+                name = group[name]
+            return name
+
+        def tie(members):
+            members = [m for m in members if m in group]
+            for other in members[1:]:
+                group[find(other)] = find(members[0])
+
+        blocks = self.at_data.stochastic
+        for block in blocks:
+            tie(list(block.parameters))
+        for u in self.layout.unknowns:
+            if u.prior is not None:
+                tie([u.name] + [key for argument in u.prior.arguments.values() for kind, key, _ in references(argument) if kind == PARAMETER])
+        roots = list(dict.fromkeys(find(name) for name in names))
+        if len(roots) == 1:
+            return [self]
+        parts = []
+        for root in roots:
+            mine = {name for name in names if find(name) == root}
+            others = {u.name: jnp.zeros(u.shape) for u in self.layout.unknowns if u.name not in mine}
+            part = self.with_fixed(others, at_data_blocks=tuple(b.block for b in blocks if mine & set(b.parameters)))
+            parts.append(part)
+        return parts
 
     def parameters(self, z) -> dict:
         values, _ = self.layout.constrain(z)
@@ -123,7 +165,7 @@ class PosteriorProblem:
         """What a quantity needs, for given values of the unknowns (the model is solved unless `solved` is given)."""
         if solved is None:
             solved = self.solve({k: v for k, v in values.items() if k in self.system.parameters})
-        return Context(self.system, solved, self.observed, self.outside, self.start_state, self.series)
+        return Context(self.system, solved, self.observed, self.outside, self.start_state, self.series, self.data)
 
     def restriction_values(self, values: dict, solved: SolvedModel | None = None) -> jax.Array:
         """Every restriction of the specification as one flat vector, >= 0 where the restriction holds."""
@@ -226,13 +268,20 @@ def _initial_from_standard(solved: SolvedModel, standard):
 
 
 def choose_route(system: System, data: Arranged) -> str:
-    """The cheapest method that applies to this model and data. The choice depends only on the specification and the data. Every
-    solution is linear for now (a nonlinear system is solved to first order around its steady state), so the conditions on
-    linearity are on the solution, not on the equations."""
+    """The cheapest method that applies to this model and data. The choice depends only on the specification and the data. The
+    conditions on linearity are on the solution, not on the equations: a nonlinear system with a steady state is solved to
+    first order around it. The likelihood computed block by block (`by_block`) is never chosen here: it is a different
+    likelihood when blocks depend on each other within a period, so it is asked for by name."""
     exact = [o.error is None for o in system.observations]
     first = data.start.first if data.start else 0
     complete = not np.isnan(data.observed[first:]).any()
     gaussian = all(s.distribution.gaussian for s in system.shocks.values()) and all(o.error is None or o.error.gaussian for o in system.observations)
+    if system.stepped_exactly:   # no linear form: only sampling the shocks applies, and it needs every series to have an error
+        if not any(exact):
+            return "sample"
+        raise ProblemError("this model's equations are not straight lines and it is stepped by solving them in every period, so the "
+                           "likelihood of the whole model at once is not available for series observed exactly. Ask for the route "
+                           "by_block: every block's inputs read from the data, as models estimated equation by equation are")
     if all(exact) and len(exact) == len(system.shock_labels) and data.start is not None and complete:
         return "read_off"
     if gaussian:
