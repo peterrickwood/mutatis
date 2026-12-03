@@ -1,17 +1,79 @@
 # MARTIN, the Reserve Bank of Australia's macroeconometric model, written from the online appendix of RDP 2019-07 (Ballantyne
-# and others 2019). So far an excerpt: the household sector's first equations, the real cash rate, and the rule for the cash
-# rate. Everything these blocks take from the rest of the model is fed from the data for now. Each block's
-# comment gives the appendix's equation number. Variables are in levels, as the workfile stores them; where the appendix
+# and others 2019) and, where the two differ, from the model in the bank's public workfile (reference/README.md lists every
+# difference). Each block's comment gives the appendix's equation number; a few blocks the appendix does not number are in the
+# workfile's model. Variables are in levels, as the workfile stores them, under the workfile's names; where the appendix
 # writes a lower-case name (a logarithm), the equation here takes the logarithm.
 #
-# Flat priors on the coefficients: the appendix's estimates are least squares, which is the peak under flat priors. A block's
-# `sample` is its estimation sample. Where the appendix and the model in the bank's public workfile differ (a dummy's date, which
-# interest rate, a sample's first quarter), the block follows the workfile, which is what the printed estimates come from, and
-# reference/README.md lists the difference.
+# Coefficients. Flat priors where the equation can be re-estimated from the public workfile: the appendix's estimates are
+# least squares, which is the peak under flat priors. Fixed at the printed value where it cannot (the equation uses a series
+# the public workfile replaces with simulated data, or was estimated by another method); the block's comment says which.
+# A block's `sample` is its estimation sample; without one it uses every quarter in which its series are present. Every
+# shock's standard deviation has a flat prior.
+#
+# What the model takes as given: dummies and time trends, fed from the workfile.
 model: martin
 time: quarterly
 
+parameters:
+  inflation_target: {fixed: 2.5}                   # per cent a year
+  productivity_growth: {fixed: 1.5}                # in the long run, per cent a year
+  population_growth: {fixed: 1.25}                 # in the long run, per cent a year
+
 blocks:
+  # ---- 1.1 Trends. Each is a logarithm (TLL...) or a quarterly change in one (TDLL...).
+  trend_productivity:                              # (1)
+    inputs: [TDLLA]
+    outputs: [TLLA]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "TLLA = TLLA(-1) + TDLLA + e"
+
+  trend_productivity_growth:                       # (2)
+    outputs: [TDLLA]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "TDLLA = 0.95 * TDLLA(-1) + 0.05 * log(1 + productivity_growth / 100) / 4 + e"
+
+  trend_hours:                                     # (3), average hours worked
+    inputs: [TDLLHPP]
+    outputs: [TLLHPP]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "TLLHPP = TLLHPP(-1) + TDLLHPP + e"
+
+  trend_hours_growth:                              # (4)
+    outputs: [TDLLHPP]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "TDLLHPP = 0.95 * TDLLHPP(-1) + e"
+
+  trend_population:                                # (5)
+    inputs: [TDLLPOP]
+    outputs: [TLLPOP]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "TLLPOP = TLLPOP(-1) + TDLLPOP + e"
+
+  trend_population_growth:                         # (6)
+    outputs: [TDLLPOP]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "TDLLPOP = 0.975 * TDLLPOP(-1) + 0.025 * log(1 + population_growth / 100) / 4 + e"
+
+  expected_inflation:                              # (7), per cent a year
+    outputs: [PI_E]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "PI_E = 0.9 * PI_E(-1) + 0.1 * inflation_target + e"
+
+  # ---- 1.2 The household sector
   consumption:                                     # (8), household consumption
     inputs: [HDY, HNW, RCR, HCOE, HOY, LUR, TDLLA, TDLLPOP, TDLLHPP, DUM_RC]
     outputs: [RC]
@@ -84,6 +146,1247 @@ blocks:
     equations:
       - "NHSR = 100 * NHS / (NHDY - KIDC)"
 
+  expected_earnings:                               # (15); its series is simulated in the public workfile, so the printed coefficients
+    inputs: [NY, NHCOE, WPCOM, WP, TDLLA, TDLLPOP, TDLLHPP, PI_E]
+    outputs: [EQ_E]
+    parameters:
+      alpha0: {fixed: -0.03}
+      gamma:  {fixed: -0.04}
+      alpha1: {fixed: 0.29}
+      alpha2: {fixed: 0.31}
+      sigma:  {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - >-
+        d(log(EQ_E)) = alpha0 + gamma * (log(EQ_E(-1)) - log(NY(-1) - NHCOE(-1))) + alpha1 * d(log(WPCOM) - log(WP))
+        + alpha2 * d(log(EQ_E(-1))) + (1 - alpha2) * (TDLLA(-1) + TDLLPOP(-1) + TDLLHPP(-1) + PI_E / 400)
+        + e
+
+  financial_assets:                                # (16), household financial assets
+    inputs: [PEQI, TDLLA, TDLLPOP, TDLLHPP, PI_E]
+    outputs: [NHFA]
+    sample: {first: 1993Q1, last: 2018Q2}
+    parameters:
+      alpha0: {prior: flat}
+      gamma:  {prior: flat}
+      alpha1: {prior: flat}
+      sigma:  {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - >-
+        d(log(NHFA)) = alpha0 + gamma * (log(NHFA(-1)) - log(PEQI(-1))) + alpha1 * d(log(PEQI))
+        + (1 - alpha1) * (TDLLA(-1) + TDLLPOP(-1) + TDLLHPP(-1) + PI_E / 400)
+        + e
+
+  non_financial_assets:                            # (17), household non-financial assets
+    inputs: [PH, KID]
+    outputs: [NHNFA]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "d(log(NHNFA)) = d(log(PH) + log(KID)) + e"
+
+  assets:                                          # (18)
+    inputs: [NHFA, NHNFA]
+    outputs: [NHA]
+    equations:
+      - "NHA = NHFA + NHNFA"
+
+  credit:                                          # (19), household credit; housing prices are simulated in the public workfile, so the printed coefficients
+    inputs: [PH, KID, RMR, NMR, PI_E]
+    outputs: [NHC]
+    parameters:
+      alpha0: {fixed: -0.04}
+      gamma:  {fixed: -0.01}
+      beta1:  {fixed: -0.05}
+      alpha1: {fixed: 0.83}
+      alpha2: {fixed: 0.04}
+      alpha3: {fixed: 0.0}                         # printed as -0.00
+      sigma:  {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - >-
+        d(log(NHC)) = alpha0 + gamma * (log(NHC(-1)) - log(PH(-1)) - log(KID(-2)) - beta1 * RMR(-1))
+        + alpha1 * d(log(NHC(-1))) + alpha2 * d(log(PH(-1))) + (1 - alpha1) * d(log(KID(-2)))
+        + alpha3 * d(NMR(-1)) + (1 - alpha1 - alpha2) * PI_E / 400
+        + e
+
+  credit_from_lenders:                             # (20), household credit to the financial sector
+    inputs: [NHC]
+    outputs: [NHCL]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "d(log(NHCL)) = d(log(NHC)) + e"
+
+  other_liabilities:                               # (21)
+    inputs: [TDLLA, TDLLPOP, TDLLHPP, PI_E]
+    outputs: [NHOL]
+    sample: {first: 1989Q4, last: 2018Q2}
+    parameters:
+      alpha1: {prior: flat}
+      sigma:  {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - >-
+        d(log(NHOL)) = alpha1 * d(log(NHOL(-1)))
+        + (1 - alpha1) * (TDLLA(-1) + TDLLPOP(-1) + TDLLHPP(-1) + PI_E(-1) / 400)
+        + e
+
+  liabilities:                                     # (22)
+    inputs: [NHCL, NHOL]
+    outputs: [NHL]
+    equations:
+      - "NHL = NHCL + NHOL"
+
+  nominal_net_worth:                               # (23)
+    inputs: [NHA, NHL]
+    outputs: [NHNW]
+    equations:
+      - "NHNW = NHA - NHL"
+
+  net_worth:                                       # (24), real household net worth
+    inputs: [NHNW, PC]
+    outputs: [HNW]
+    equations:
+      - "HNW = NHNW / PC"
+
+  capital_consumption:                             # (25), consumption of fixed capital (dwellings)
+    inputs: [TDLLA, TDLLPOP, TDLLHPP, PI_E]
+    outputs: [KIDC]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "d(log(KIDC)) = 0.95 * d(log(KIDC(-1))) + 0.05 * (TDLLA(-1) + TDLLPOP(-1) + TDLLHPP(-1) + PI_E / 400) + e"
+
+  # ---- 1.3 The housing sector
+  dwelling_investment:                             # (26); real housing prices are simulated in the public workfile, so the printed coefficients
+    inputs: [RC, PID, PC, NMR, PI_E, RPH, D_GSTDEC, D_GSTSEP, D_GSTJUN, D_GSTMAR, TDLLA, TDLLPOP, TDLLHPP]
+    outputs: [ID]
+    parameters:
+      alpha0: {fixed: -0.21}
+      gamma:  {fixed: -0.09}
+      alpha1: {fixed: -2.65}
+      alpha2: {fixed: 0.88}
+      alpha3: {fixed: -0.15}
+      alpha4: {fixed: -0.25}
+      alpha5: {fixed: 0.06}
+      alpha6: {fixed: 0.08}
+      sigma:  {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - >-
+        d(log(ID)) = alpha0
+        + gamma * (log(ID(-1)) - log(RC(-1)) + log(PID(-1)) - log(PC(-1)) + 0.3 * (NMR(-1) - PI_E(-1)) / 100)
+        + alpha1 / 4 * (NMR(-1) - NMR(-5)) / 100 + alpha2 / 3 * (log(RPH(-1)) - log(RPH(-4)))
+        + alpha3 * D_GSTDEC + alpha4 * D_GSTSEP + alpha5 * D_GSTJUN + alpha6 * D_GSTMAR
+        + TDLLA(-1) + TDLLPOP(-1) + TDLLHPP(-1)
+        + e
+
+  housing_prices:                                  # (27); simulated in the public workfile, so the printed coefficients
+    inputs: [PRT, RMR, NMR, PI_E]
+    outputs: [PH]
+    parameters:
+      alpha0: {fixed: 0.02}
+      gamma:  {fixed: -0.02}
+      beta1:  {fixed: -0.18}
+      alpha1: {fixed: 0.66}
+      sigma:  {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - >-
+        d(log(PH)) = alpha0 + gamma * (log(PH(-1)) - log(PRT(-1)) - beta1 * RMR(-1))
+        + alpha1 * d(log(PH(-1))) - 0.3 * d(NMR(-1)) / 100 + (1 - alpha1) * PI_E / 400
+        + e
+
+  rents:                                           # (28), rents in the consumer price index
+    inputs: [PC, HCOE, KID, PI_E, TDLLA, TDLLPOP, TDLLHPP]
+    outputs: [PRT]
+    sample: {first: 1993Q1, last: 2018Q2}
+    parameters:
+      alpha0: {prior: flat}
+      gamma:  {prior: flat}
+      alpha1: {prior: flat}
+      alpha2: {prior: flat}
+      sigma:  {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - >-
+        d(log(PRT)) = alpha0 + gamma * (log(PRT(-1)) - log(PC(-1)) - log(HCOE(-4)) + log(KID(-5)))
+        + alpha1 * d(log(PRT(-1))) + alpha2 / 2 * (log(HCOE(-1)) - log(HCOE(-3))) + (1 - alpha1) * PI_E / 400
+        - alpha2 * (TDLLA(-1) + TDLLPOP(-1) + TDLLHPP(-1))
+        + e
+
+  ownership_transfer_costs:                        # (29); housing prices are simulated in the public workfile, so the printed coefficients
+    inputs: [ID, POTC, PID, PH, NMR, D_GSTSEP, TDLLA, TDLLPOP, TDLLHPP]
+    outputs: [OTC]
+    parameters:
+      alpha0: {fixed: -0.22}
+      gamma:  {fixed: -0.17}
+      beta1:  {fixed: 0.67}
+      alpha1: {fixed: 1.64}
+      alpha2: {fixed: -11.43}
+      alpha3: {fixed: -0.17}
+      sigma:  {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - >-
+        d(log(OTC)) = alpha0 + gamma * (log(OTC(-1)) - log(ID(-1)) + beta1 * (log(POTC(-1)) - log(PID(-1))))
+        + alpha1 * (d(log(PH)) - inflation_target / 400) + alpha2 * d(NMR(-1)) / 400 + alpha3 * D_GSTSEP
+        + TDLLA(-1) + TDLLPOP(-1) + TDLLHPP(-1)
+        + e
+
+  real_housing_prices:                             # (30)
+    inputs: [PH, PTM]
+    outputs: [RPH]
+    equations:
+      - "RPH = PH / PTM"
+
+  dwelling_depreciation_rate:                      # (31), per cent a quarter
+    outputs: [IDDR]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "IDDR = IDDR(-1) + e"
+
+  dwelling_stock:                                  # (32)
+    inputs: [IDDR, ID]
+    outputs: [KID]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "KID = (1 - IDDR / 100) * KID(-1) + ID + e"
+
+  # ---- 1.4 Business investment
+  non_mining_investment:                           # (33)
+    inputs: [GNE, IBCR, PGNE, PIBN, TDLLA, TDLLPOP, TDLLHPP, IBNDR, NIBRE, NY, D_OLY]
+    outputs: [IBN]
+    sample: {first: 1979Q4, last: 2018Q2}
+    parameters:
+      alpha0: {prior: flat}
+      gamma:  {prior: flat}
+      beta1:  {prior: flat}
+      alpha1: {prior: flat}
+      sigma:  {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - >-
+        d(log(IBN)) = alpha0
+        + gamma * (log(IBN(-1)) - log(GNE(-1)) + 0.4 * (log(IBCR(-1)) + log(PGNE(-1)) - log(PIBN(-1)))
+        + log(PIBN(-1)) - log(PGNE(-1)) - log(TDLLA(-1) + TDLLPOP(-1) + TDLLHPP(-1) + IBNDR(-1) / 100)
+        - beta1 * (log(NIBRE(-1)) - log(NY(-1))))
+        + 0.5 * (log(GNE(-1)) - log(GNE(-3))) + alpha1 * D_OLY
+        + e
+
+  mining_investment:                               # (34)
+    inputs: [Y, PXRE, PGNE, PIBRE, TDLLA, TDLLPOP, TDLLHPP, IBREDR, D_IBRE_1, D_IBRE_2, D_IBRE_3, D_IBRE_4, D_IBRE_5]
+    outputs: [IBRE]
+    sample: {first: 1986Q3, last: 2018Q2}
+    parameters:
+      alpha0: {prior: flat}
+      gamma:  {prior: flat}
+      beta1:  {prior: flat}
+      alpha1: {prior: flat}
+      alpha2: {prior: flat}
+      alpha3: {prior: flat}
+      alpha4: {prior: flat}
+      alpha5: {prior: flat}
+      alpha6: {prior: flat}
+      alpha7: {prior: flat}
+      sigma:  {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - >-
+        d(log(IBRE)) = alpha0
+        + gamma * (log(IBRE(-1)) - log(Y(-1)) - beta1 * (log(PXRE(-1)) - log(PGNE(-1))) + log(PIBRE(-1)) - log(PGNE(-1))
+        - log(TDLLA(-1) + TDLLPOP(-1) + TDLLHPP(-1) + IBREDR(-1) / 100))
+        + alpha1 / 4 * (log(PXRE) - log(PXRE(-4)) - log(PGNE) + log(PGNE(-4))) + alpha2 / 2 * (log(IBRE(-1)) - log(IBRE(-3)))
+        + (1 - alpha2) * (TDLLA(-1) + TDLLPOP(-1) + TDLLHPP(-1))
+        + alpha3 * D_IBRE_1 + alpha4 * D_IBRE_2 + alpha5 * D_IBRE_3 + alpha6 * D_IBRE_4 + alpha7 * D_IBRE_5
+        + e
+
+  business_investment:                             # (35); holds exactly at the data, so written without the shock the appendix prints
+    inputs: [IBN, IBRE]
+    outputs: [IB]
+    equations:
+      - "IB = IBN + IBRE"
+
+  earnings_yield:                                  # (36); simulated in the public workfile, so the printed coefficients
+    inputs: [N2R, PI_E, NBR, NCR, TDLLA, TDLLPOP, TDLLHPP, DUM_2008Q4]
+    outputs: [IBEY]
+    parameters:
+      alpha0: {fixed: 1.95}
+      alpha1: {fixed: 0.78}
+      alpha2: {fixed: 0.38}
+      alpha3: {fixed: 2.93}
+      theta:  {fixed: 0.7}
+      sigma:  {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - >-
+        IBEY = alpha0 + alpha1 * IBEY(-1) + (1 - alpha1) * alpha2 / theta * (N2R - PI_E + NBR - NCR)
+        - (1 - alpha1) / theta * (TDLLA + TDLLPOP + TDLLHPP) * 400 + alpha3 * DUM_2008Q4
+        + e
+
+  equity_prices:                                   # (37) and (38): earnings times the price-to-earnings ratio, 100 / IBEY
+    inputs: [EQ_E, IBEY]
+    outputs: [PEQI]
+    equations:
+      - "PEQI = EQ_E * 100 / IBEY"
+
+  real_business_lending_rate:                      # (135), after tax
+    inputs: [IBCTR, NBR, PTM]
+    outputs: [RBR]
+    equations:
+      - "RBR = (1 + (1 - IBCTR) * NBR / 100) / (PTM(-1) / PTM(-5)) * 100 - 100"
+
+  non_mining_depreciation_over_the_year:           # part of (39)
+    inputs: [IBNDR]
+    outputs: [IBNDRA]
+    equations:
+      - "IBNDRA = IBNDR + IBNDR(-1) + IBNDR(-2) + IBNDR(-3)"
+
+  cost_of_capital:                                 # (39)
+    inputs: [RBR, IBDSR, IBEY, IBNDRA, IBCTR, N10R, PIBN, PGNE]
+    outputs: [IBCR]
+    equations:
+      - >-
+        IBCR = ((RBR * IBDSR + IBEY * (1 - IBDSR)) / 100 + IBNDRA / 100)
+        * (1 - IBCTR * (IBNDRA / 100 * (1 + N10R / 100) / (N10R / 100 + IBNDRA / 100))) / (1 - IBCTR)
+        * PIBN / PGNE
+
+  debt_share:                                      # (40), the share of debt in firms' financing
+    outputs: [IBDSR]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "IBDSR = IBDSR(-1) + e"
+
+  corporate_tax_rate:                              # (41)
+    outputs: [IBCTR]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "IBCTR = IBCTR(-1) + e"
+
+  non_mining_capital:                              # (42)
+    inputs: [IBNDR, IBN]
+    outputs: [KIBN]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "KIBN = (1 - IBNDR / 100) * KIBN(-1) + IBN + e"
+
+  non_mining_depreciation_rate:                    # (43), per cent a quarter
+    outputs: [IBNDR]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "IBNDR = IBNDR(-1) + e"
+
+  mining_capital:                                  # (44)
+    inputs: [IBREDR, IBRE]
+    outputs: [KIBRE]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "KIBRE = (1 - IBREDR / 100) * KIBRE(-1) + IBRE + e"
+
+  mining_depreciation_rate:                        # (45), per cent a quarter
+    outputs: [IBREDR]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "IBREDR = IBREDR(-1) + e"
+
+  inventories:                                     # (46), the stock
+    inputs: [Y, TDLLA, TDLLPOP, TDLLHPP]
+    outputs: [KV]
+    sample: {first: 1980Q3, last: 2018Q2}
+    parameters:
+      alpha0: {prior: flat}
+      alpha1: {prior: flat}
+      sigma:  {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - >-
+        d(log(KV)) = alpha0 - 0.001 * (log(KV(-1)) - log(Y(-1))) + alpha1 * d(log(KV(-1)))
+        + (1 - alpha1) * (TDLLA + TDLLPOP + TDLLHPP)
+        + e
+
+  change_in_inventories:                           # (47)
+    inputs: [KV]
+    outputs: [V]
+    equations:
+      - "V = d(KV)"
+
+  # ---- 1.5 The public sector
+  public_investment:                               # (48)
+    inputs: [Y, LURGAP, TDLLA, TDLLPOP, TDLLHPP]
+    outputs: [GI]
+    sample: {first: 1986Q1, last: 2018Q2}
+    parameters:
+      alpha0: {prior: flat}
+      gamma:  {prior: flat}
+      alpha1: {prior: flat}
+      sigma:  {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - >-
+        d(log(GI)) = alpha0 + gamma * (log(GI(-1)) - log(Y(-1)) + log(1 - 2 * LURGAP(-1) / 100))
+        + alpha1 * d(log(GI(-1))) + (1 - alpha1) * (TDLLA + TDLLPOP + TDLLHPP)
+        + e
+
+  public_consumption:                              # (49)
+    inputs: [Y, LURGAP, TDLLA, TDLLPOP, TDLLHPP]
+    outputs: [GC]
+    sample: {first: 1985Q3, last: 2018Q2}
+    parameters:
+      alpha0: {prior: flat}
+      gamma:  {prior: flat}
+      alpha1: {prior: flat}
+      sigma:  {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - >-
+        d(log(GC)) = alpha0 + gamma * (log(GC(-1)) - log(Y(-1)) + log(1 - 2 * LURGAP(-1) / 100))
+        + alpha1 * d(log(GC(-1))) + (1 - alpha1) * (TDLLA + TDLLPOP + TDLLHPP)
+        + e
+
+  public_demand:                                   # (50); holds exactly at the data, so written without the shock the appendix prints
+    inputs: [GC, GI]
+    outputs: [G]
+    equations:
+      - "G = GC + GI"
+
+  # ---- 1.6 Foreign trade
+  imports:                                         # (51)
+    inputs: [IAD, PM, PDFD, TDLLA, TDLLPOP, TDLLHPP]
+    outputs: [M]
+    sample: {first: 1990Q1, last: 2018Q2}
+    parameters:
+      alpha0: {prior: flat}
+      gamma:  {prior: flat}
+      beta1:  {prior: flat}
+      alpha1: {prior: flat}
+      alpha2: {prior: flat}
+      alpha3: {prior: flat}
+      alpha4: {prior: flat}
+      sigma:  {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - >-
+        d(log(M)) = alpha0
+        + gamma * (log(M(-1)) - log(IAD(-1)) - beta1 / 4 * (log(PM(-1)) - log(PDFD(-1)) + log(PM(-2)) - log(PDFD(-2))
+        + log(PM(-3)) - log(PDFD(-3)) + log(PM(-4)) - log(PDFD(-4))))
+        + alpha1 * d(log(IAD)) + alpha2 * d(log(IAD(-1))) + alpha3 * d(log(IAD(-2))) + alpha4 * d(log(PM(-1)) - log(PDFD(-1)))
+        + (1 - alpha1 - alpha2 - alpha3) * (TDLLA(-1) + TDLLPOP(-1) + TDLLHPP(-1))
+        + e
+
+  import_adjusted_demand:                          # (52): each kind of spending to the power of its import weight
+    inputs: [RC, IAD_W_C, IB, IAD_W_I, GI, IAD_W_GI, GC, IAD_W_GC, X, IAD_W_X]
+    outputs: [IAD]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "IAD = RC ^ IAD_W_C * IB ^ IAD_W_I * GI ^ IAD_W_GI * GC ^ IAD_W_GC * X ^ IAD_W_X + e"
+
+  import_weight_consumption:                       # the weights of (52) are random walks
+    outputs: [IAD_W_C]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "IAD_W_C = IAD_W_C(-1) + e"
+
+  import_weight_business_investment:
+    outputs: [IAD_W_I]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "IAD_W_I = IAD_W_I(-1) + e"
+
+  import_weight_public_investment:
+    outputs: [IAD_W_GI]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "IAD_W_GI = IAD_W_GI(-1) + e"
+
+  import_weight_public_consumption:
+    outputs: [IAD_W_GC]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "IAD_W_GC = IAD_W_GC(-1) + e"
+
+  import_weight_exports:
+    outputs: [IAD_W_X]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "IAD_W_X = IAD_W_X(-1) + e"
+
+  manufactured_exports:                            # (53); trading partners' output is simulated in the public workfile, so the printed coefficients
+    inputs: [WY, REWI, XM_C, TDLLA, TDLLPOP, TDLLHPP]
+    outputs: [XM]
+    parameters:
+      gamma:  {fixed: -0.39}
+      alpha1: {fixed: 1.31}
+      sigma:  {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - >-
+        d(log(XM)) = gamma * (log(XM(-1)) - log(WY(-1)) + 0.5 * log(REWI(-1)) - XM_C)
+        + alpha1 * d(log(WY(-1))) + alpha1 / 2 * d(log(WY(-2)))
+        + (1 - alpha1 - alpha1 / 2) * (TDLLA(-1) + TDLLPOP(-1) + TDLLHPP(-1))
+        + e
+
+  manufactured_exports_constant:                   # (54), a constant that moves over time
+    outputs: [XM_C]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "XM_C = XM_C(-1) + e"
+
+  services_exports:                                # (55); trading partners' output is simulated in the public workfile, so the printed coefficients
+    inputs: [XS_C, WY, REWI, D_OLYX, TDLLA, TDLLPOP, TDLLHPP]
+    outputs: [XS]
+    parameters:
+      gamma:  {fixed: -0.22}
+      beta1:  {fixed: -0.42}
+      alpha1: {fixed: 1.84}
+      alpha2: {fixed: -0.15}
+      alpha3: {fixed: 0.15}
+      sigma:  {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - >-
+        d(log(XS)) = XS_C + gamma * (log(XS(-1)) - log(WY(-1)) - beta1 * log(REWI(-1)))
+        + alpha1 / 4 * (log(WY) - log(WY(-4))) + alpha2 * d(log(REWI)) + alpha3 * D_OLYX
+        + (1 - alpha1) * (TDLLA(-1) + TDLLPOP(-1) + TDLLHPP(-1))
+        + e
+
+  services_exports_constant:                       # (56)
+    outputs: [XS_C]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "XS_C = XS_C(-1) + e"
+
+  agricultural_exports:                            # (57); trading partners' output is simulated in the public workfile, so the printed coefficients
+    inputs: [WY, REWI, TDLLA, TDLLPOP, TDLLHPP]
+    outputs: [XAG]
+    parameters:
+      alpha0: {fixed: 0.91}
+      gamma:  {fixed: -0.15}
+      beta1:  {fixed: -0.38}
+      alpha1: {fixed: -0.25}
+      sigma:  {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - >-
+        d(log(XAG)) = alpha0 + gamma * (log(XAG(-1)) - log(WY(-1)) - beta1 * log(REWI(-1)))
+        + alpha1 * d(log(XAG(-4))) + (1 - alpha1) * (TDLLA(-1) + TDLLPOP(-1) + TDLLHPP(-1))
+        + e
+
+  other_exports:                                   # (58); trading partners' output is simulated in the public workfile, so the printed coefficients
+    inputs: [WY, REWI, TDLLA, TDLLPOP, TDLLHPP]
+    outputs: [XO]
+    parameters:
+      alpha0: {fixed: 0.73}
+      gamma:  {fixed: -0.05}
+      beta1:  {fixed: -2.71}
+      alpha1: {fixed: -0.54}
+      sigma:  {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - >-
+        d(log(XO)) = alpha0 + gamma * (log(XO(-1)) - log(WY(-1)) - beta1 * log(REWI(-1)))
+        + alpha1 / 2 * (log(XO(-1)) - log(XO(-3))) + (1 - alpha1) * (TDLLA(-1) + TDLLPOP(-1) + TDLLHPP(-1))
+        + e
+
+  resource_exports:                                # (59)
+    inputs: [XRE_C, KIBRE, D_RBAGOLD, TDLLA, TDLLPOP, TDLLHPP]
+    outputs: [XRE]
+    sample: {first: 1986Q1, last: 2018Q2}
+    parameters:
+      gamma:  {prior: flat}
+      alpha1: {prior: flat}
+      alpha2: {prior: flat}
+      sigma:  {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - >-
+        d(log(XRE)) = gamma * (log(XRE(-1)) - XRE_C(-1) - log(KIBRE(-6))) + alpha1 * d(log(XRE(-1)))
+        + alpha2 * D_RBAGOLD + (1 - alpha1) * (TDLLA(-1) + TDLLPOP(-1) + TDLLHPP(-1))
+        + e
+
+  resource_exports_constant:                       # (60)
+    outputs: [XRE_C]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "XRE_C = XRE_C(-1) + e"
+
+  exports:                                         # (61); holds exactly at the data, so written without the shock the appendix prints
+    inputs: [XM, XAG, XS, XRE, XO]
+    outputs: [X]
+    equations:
+      - "X = XM + XAG + XS + XRE + XO"
+
+  # ---- 1.7 National accounts aggregates
+  asset_transfers:                                 # (62), net transfers of assets between the public and private sectors
+    outputs: [AT]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "AT = AT(-1) + e"
+
+  domestic_final_demand:                           # (63)
+    inputs: [RC, ID, IB, G, OTC, AT]
+    outputs: [DFD]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "DFD = RC + ID + IB + G + OTC - AT + e"
+
+  domestic_final_demand_and_exports:               # (64)
+    inputs: [RC, ID, IB, G, OTC, AT, X]
+    outputs: [DFDX]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "DFDX = RC + ID + IB + G + OTC - AT + X + e"
+
+  national_expenditure:                            # (65)
+    inputs: [DFD, V]
+    outputs: [GNE]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "GNE = DFD + V + e"
+
+  output:                                          # (66), gross domestic product
+    inputs: [GNE, X, M, SD]
+    outputs: [Y]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "Y = GNE + X - M + SD + e"
+
+  statistical_discrepancy:                         # (67)
+    outputs: [SD]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "SD = SD(-1) + e"
+
+  nominal_consumption:                             # (68)
+    inputs: [PC, RC]
+    outputs: [NC]
+    equations:
+      - "NC = PC * RC / 100"
+
+  nominal_dwelling_investment:                     # (69)
+    inputs: [PID, ID]
+    outputs: [NID]
+    equations:
+      - "NID = PID * ID / 100"
+
+  nominal_ownership_transfer_costs:                # (70)
+    inputs: [POTC, OTC]
+    outputs: [NOTC]
+    equations:
+      - "NOTC = POTC * OTC / 100"
+
+  nominal_business_investment:                     # (71)
+    inputs: [NIBN, NIBRE]
+    outputs: [NIB]
+    equations:
+      - "NIB = NIBN + NIBRE"
+
+  nominal_non_mining_investment:                   # (72)
+    inputs: [PIBN, IBN]
+    outputs: [NIBN]
+    equations:
+      - "NIBN = PIBN * IBN / 100"
+
+  nominal_mining_investment:                       # (73)
+    inputs: [PIBRE, IBRE]
+    outputs: [NIBRE]
+    equations:
+      - "NIBRE = PIBRE * IBRE / 100"
+
+  nominal_public_demand:                           # (74)
+    inputs: [PG, G]
+    outputs: [NG]
+    equations:
+      - "NG = PG * G / 100"
+
+  nominal_change_in_inventories:                   # (75)
+    inputs: [PG, V]
+    outputs: [NV]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "NV = PG * V / 100 + e"
+
+  nominal_resource_exports:                        # (76)
+    inputs: [PXRE, XRE]
+    outputs: [NXRE]
+    equations:
+      - "NXRE = PXRE * XRE / 100"
+
+  nominal_manufactured_exports:                    # (77)
+    inputs: [PXM, XM]
+    outputs: [NXM]
+    equations:
+      - "NXM = PXM * XM / 100"
+
+  nominal_services_exports:                        # (78)
+    inputs: [PXS, XS]
+    outputs: [NXS]
+    equations:
+      - "NXS = PXS * XS / 100"
+
+  nominal_other_exports:                           # (79)
+    inputs: [PXO, XO]
+    outputs: [NXO]
+    equations:
+      - "NXO = PXO * XO / 100"
+
+  nominal_agricultural_exports:                    # (80)
+    inputs: [PXAG, XAG]
+    outputs: [NXAG]
+    equations:
+      - "NXAG = PXAG * XAG / 100"
+
+  nominal_exports:                                 # (81)
+    inputs: [NXM, NXS, NXRE, NXO, NXAG]
+    outputs: [NX]
+    equations:
+      - "NX = NXM + NXS + NXRE + NXO + NXAG"
+
+  nominal_imports:                                 # (82)
+    inputs: [PM, M]
+    outputs: [NM]
+    equations:
+      - "NM = PM * M / 100"
+
+  nominal_asset_transfers:                         # (83)
+    outputs: [NAT]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "NAT = NAT(-1) + e"
+
+  nominal_domestic_final_demand:                   # (84)
+    inputs: [NC, NID, NIB, NG, NOTC, NAT]
+    outputs: [NDFD]
+    equations:
+      - "NDFD = NC + NID + NIB + NG + NOTC - NAT"
+
+  nominal_national_expenditure:                    # (85)
+    inputs: [NDFD, NV]
+    outputs: [NGNE]
+    equations:
+      - "NGNE = NDFD + NV"
+
+  nominal_statistical_discrepancy:                 # (86)
+    outputs: [NSD]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "NSD = NSD(-1) + e"
+
+  nominal_output:                                  # (87), nominal gross domestic product
+    inputs: [NGNE, NX, NM, NSD]
+    outputs: [NY]
+    equations:
+      - "NY = NGNE + NX - NM + NSD"
+
+  # ---- 1.8 Prices and wages
+  wages:                                           # (88), the wage price index
+    inputs: [TDLLA, LURGAP, LUR, PI_E, PY]
+    outputs: [PW]
+    sample: {first: 1998Q1, last: 2018Q2}
+    parameters:
+      theta:  {prior: flat}
+      alpha1: {prior: flat}
+      alpha2: {prior: flat}
+      alpha3: {prior: flat}
+      alpha4: {prior: flat}
+      sigma:  {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - >-
+        d(log(PW)) = theta * TDLLA * (alpha3 + alpha4) + alpha1 * LURGAP(-1) / LUR(-1) / 100 + alpha2 * d(LUR(-1)) / 100
+        + alpha3 * PI_E / 400 + alpha4 / 8 * (log(PY(-1)) - log(PY(-9))) + (1 - alpha3 - alpha4) * d(log(PW(-1)))
+        + e
+
+  average_earnings:                                # (89), average earnings in the national accounts
+    inputs: [TDLLA, PI_E, PW]
+    outputs: [PAE]
+    sample: {first: 1997Q4, last: 2018Q2}
+    parameters:
+      theta:  {fixed: 0.43}                        # the wage equation's, given here as calibrated
+      alpha1: {prior: flat}
+      sigma:  {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "d(log(PAE)) = TDLLA + PI_E / 400 + alpha1 * (d(log(PW)) - theta * TDLLA - PI_E / 400) + e"
+
+  nominal_labour_income:                           # (90), nominal compensation of employees; holds exactly at the data, so no shock
+    inputs: [PAE, LE, LHPP]
+    outputs: [NHCOE]
+    equations:
+      - "d(log(NHCOE)) = d(log(PAE)) + d(log(LE)) + d(log(LHPP))"
+
+  labour_income:                                   # (91), compensation of employees
+    inputs: [NHCOE, PC]
+    outputs: [HCOE]
+    equations:
+      - "HCOE = NHCOE / PC"
+
+  unit_labour_cost:                                # (92), nominal
+    inputs: [NHCOE, Y]
+    outputs: [NULC]
+    equations:
+      - "d(log(NULC)) = d(log(NHCOE)) - d(log(Y))"
+
+  unit_labour_cost_adjusted:                       # (93), with the Balassa-Samuelson adjustment
+    inputs: [NULC]
+    outputs: [NULCBS]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "NULCBS = NULC / NULC(-1) * NULCBS(-1) + e"
+
+  real_labour_cost:                                # (94)
+    inputs: [PAE, PGNE]
+    outputs: [RLC]
+    equations:
+      - "RLC = PAE / PGNE"
+
+  real_unit_labour_cost:                           # (95)
+    inputs: [NULC, PGNE]
+    outputs: [RULC]
+    equations:
+      - "RULC = NULC / PGNE"
+
+  import_prices:                                   # (96); world export and oil prices are simulated in the public workfile, so the printed coefficients
+    inputs: [WPX, NTWI, WPOIL, TADP, POIL, D_AFC1, D_AFC2, D_AFC3, D_AFC4, D_AFC5]
+    outputs: [PM]
+    parameters:
+      alpha0:  {fixed: 0.64}
+      gamma:   {fixed: -0.14}
+      beta1:   {fixed: 0.90}
+      beta2:   {fixed: -0.16}
+      alpha1:  {fixed: -0.30}
+      alpha2:  {fixed: -0.67}
+      alpha3:  {fixed: -0.33}
+      alpha4:  {fixed: 0.67}
+      alpha5:  {fixed: 0.59}
+      alpha6:  {fixed: 0.03}
+      alpha7:  {fixed: 0.00}
+      alpha8:  {fixed: 0.03}
+      alpha9:  {fixed: 0.07}
+      alpha10: {fixed: 0.03}
+      alpha11: {fixed: 0.02}
+      sigma:   {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - >-
+        d(log(PM)) = alpha0
+        + gamma * (log(PM(-1)) - beta1 * log(WPX(-1)) + log(NTWI(-1)) - (1 - beta1) * log(WPOIL(-1)) - beta2 * TADP / 100)
+        + alpha1 * d(log(PM(-1))) + alpha2 * d(log(NTWI)) + alpha3 * d(log(NTWI(-1)))
+        + alpha4 * d(log(WPX)) + alpha5 * d(log(WPX(-1)))
+        + alpha6 * d(log(POIL)) + (1 - alpha1 - alpha4 - alpha5 - alpha6) * d(log(POIL(-1)))
+        + alpha7 * D_AFC1 + alpha8 * D_AFC2 + alpha9 * D_AFC3 + alpha10 * D_AFC4 + alpha11 * D_AFC5
+        + e
+
+  consumer_import_prices:                          # (97); the oil price is simulated in the public workfile, so the printed coefficients
+    inputs: [PM, POIL, D_CPMCG]
+    outputs: [PMCG]
+    parameters:
+      alpha1: {fixed: 0.93}
+      alpha2: {fixed: -0.04}
+      alpha3: {fixed: -0.03}
+      alpha4: {fixed: 0.38}
+      sigma:  {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - >-
+        d(log(PMCG)) = alpha1 * d(log(PM)) + (1 - alpha1 - alpha2 - alpha3) * d(log(PMCG(-1)))
+        + alpha2 * d(log(POIL)) + alpha3 * d(log(POIL(-1))) + alpha4 * D_CPMCG / 100
+        + e
+
+  trimmed_mean_prices:                             # (98), the trimmed mean consumer price index
+    inputs: [PEX, NULCBS, PMCG, PI_E, LURGAP]
+    outputs: [PTM]
+    sample: {first: 1993Q1, last: 2018Q2}
+    parameters:
+      alpha0: {prior: flat}
+      gamma:  {prior: flat}
+      beta1:  {prior: flat}
+      alpha1: {prior: flat}
+      alpha2: {prior: flat}
+      sigma:  {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - >-
+        d(log(PTM)) = alpha0 + gamma * (log(PEX(-1)) - beta1 * log(NULCBS(-1)) - (1 - beta1) * log(PMCG(-1)))
+        + alpha1 * d(log(PTM(-1))) + (1 - alpha1) * PI_E(-1) / 400 + alpha2 * LURGAP / 100
+        + e
+
+  consumer_prices:                                 # (99), the consumer price index; the oil price is simulated in the public workfile, so the printed coefficients
+    inputs: [PTM, POIL]
+    outputs: [P]
+    parameters:
+      alpha1: {fixed: 0.01}
+      alpha2: {fixed: 0.01}
+      sigma:  {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "d(log(P)) = (1 - alpha1 - alpha2) * d(log(PTM)) + alpha1 * d(log(POIL)) + alpha2 * d(log(POIL(-1))) + e"
+
+  consumer_prices_excluding_volatile_items:        # (100)
+    inputs: [PTM]
+    outputs: [PEX]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "PEX = PEX(-1) * PTM / PTM(-1) + e"
+
+  oil_price:                                       # (101), in Australian dollars; holds exactly at the data, so written without the shock the appendix prints
+    inputs: [WPOIL, NUSD]
+    outputs: [POIL]
+    equations:
+      - "POIL = WPOIL / NUSD"
+
+  consumption_prices:                              # (102), the household consumption deflator
+    inputs: [PTM, PC_TREND, PM, D_GSTSEP]
+    outputs: [PC]
+    sample: {first: 1982Q1, last: 2018Q2}
+    parameters:
+      alpha0: {prior: flat}
+      gamma:  {prior: flat}
+      beta1:  {prior: flat}
+      alpha1: {prior: flat}
+      alpha2: {prior: flat}
+      sigma:  {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - >-
+        d(log(PC)) = alpha0 + gamma * (log(PC(-1)) - log(PTM(-1)) - beta1 * PC_TREND / 100)
+        + alpha1 * d(log(PTM)) + (1 - alpha1) * d(log(PM)) + alpha2 * D_GSTSEP
+        + e
+
+  dwelling_investment_prices:                      # (103)
+    inputs: [PC, PM, PID_TREND, PI_E, D_GSTSEP, D_GSTDEC]
+    outputs: [PID]
+    sample: {first: 1985Q1, last: 2018Q2}
+    parameters:
+      alpha0: {prior: flat}
+      gamma:  {prior: flat}
+      beta1:  {prior: flat}
+      beta2:  {prior: flat}
+      alpha1: {prior: flat}
+      alpha2: {prior: flat}
+      alpha3: {prior: flat}
+      sigma:  {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - >-
+        d(log(PID)) = alpha0 + gamma * (log(PID(-1)) - beta1 * log(PC(-1)) - (1 - beta1) * log(PM(-1)) - beta2 * PID_TREND / 100)
+        + alpha1 * d(log(PID(-1))) + (1 - alpha1) * PI_E / 400 + alpha2 * D_GSTSEP + alpha3 * D_GSTDEC
+        + e
+
+  non_mining_investment_prices:                    # (104)
+    inputs: [PC, PIBN_TREND_1, PIBN_TREND_2, PM, D_GSTSEP]
+    outputs: [PIBN]
+    sample: {first: 1986Q1, last: 2018Q2}
+    parameters:
+      alpha0: {prior: flat}
+      gamma:  {prior: flat}
+      beta1:  {prior: flat}
+      beta2:  {prior: flat}
+      alpha1: {prior: flat}
+      alpha2: {prior: flat}
+      alpha3: {prior: flat}
+      sigma:  {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - >-
+        d(log(PIBN)) = alpha0 + gamma * (log(PIBN(-1)) - log(PC(-1)) - beta1 * PIBN_TREND_1 / 100 - beta2 * PIBN_TREND_2 / 100)
+        + alpha1 * d(log(PIBN(-1))) + alpha2 * d(log(PIBN(-2))) + (1 - alpha1 - alpha2) * d(log(PM)) + alpha3 * D_GSTSEP
+        + e
+
+  mining_investment_prices:                        # (105)
+    inputs: [PC, PIBRE_DUM1, PIBRE_DUM2, PIBRE_DUM3, PIBRE_DUM4]
+    outputs: [PIBRE]
+    sample: {first: 1990Q1, last: 2018Q2}
+    parameters:
+      alpha0: {prior: flat}
+      gamma:  {prior: flat}
+      alpha1: {prior: flat}
+      alpha2: {prior: flat}
+      alpha3: {prior: flat}
+      alpha4: {prior: flat}
+      alpha5: {prior: flat}
+      sigma:  {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - >-
+        d(log(PIBRE)) = alpha0 + gamma * (log(PIBRE(-1)) - log(PC(-1))) + alpha1 * d(log(PC)) + (1 - alpha1) * d(log(PIBRE(-1)))
+        + alpha2 * PIBRE_DUM1 + alpha3 * PIBRE_DUM2 + alpha4 * PIBRE_DUM3 + alpha5 * PIBRE_DUM4
+        + e
+
+  public_demand_prices:                            # (106)
+    inputs: [PC]
+    outputs: [PG]
+    sample: {first: 1986Q1, last: 2018Q2}
+    parameters:
+      alpha0: {prior: flat}
+      gamma:  {prior: flat}
+      alpha1: {prior: flat}
+      sigma:  {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "d(log(PG)) = alpha0 + gamma * (log(PG(-1)) - log(PC(-1))) + alpha1 * d(log(PG(-1))) + (1 - alpha1) * d(log(PC)) + e"
+
+  export_prices:                                   # (107)
+    inputs: [NX, X]
+    outputs: [PX]
+    equations:
+      - "PX = NX / X * 100"
+
+  business_investment_prices:                      # (108)
+    inputs: [NIB, IB]
+    outputs: [PIB]
+    equations:
+      - "PIB = NIB / IB * 100"
+
+  domestic_final_demand_prices:                    # (109)
+    inputs: [NDFD, DFD]
+    outputs: [PDFD]
+    equations:
+      - "PDFD = NDFD / DFD * 100"
+
+  national_expenditure_prices:                     # (110)
+    inputs: [NGNE, GNE]
+    outputs: [PGNE]
+    equations:
+      - "PGNE = NGNE / GNE * 100"
+
+  output_prices:                                   # (111), the deflator of gross domestic product
+    inputs: [NY, Y]
+    outputs: [PY]
+    equations:
+      - "PY = NY / Y * 100"
+
+  resource_export_prices:                          # (112)
+    inputs: [WPCOM, NUSD, PI_E]
+    outputs: [PXRE]
+    sample: {first: 1985Q4, last: 2018Q2}
+    parameters:
+      alpha0: {prior: flat}
+      gamma:  {prior: flat}
+      alpha1: {prior: flat}
+      alpha2: {prior: flat}
+      sigma:  {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - >-
+        d(log(PXRE)) = alpha0 + gamma * (log(PXRE(-1)) - log(WPCOM(-1)) + log(NUSD(-1)))
+        + alpha1 * d(log(NUSD)) + alpha2 * d(log(WPCOM)) + (1 - alpha2) * PI_E(-1) / 400
+        + e
+
+  manufactured_export_prices:                      # (113)
+    inputs: [PM, PXM_TREND, PI_E]
+    outputs: [PXM]
+    sample: {first: 1990Q1, last: 2018Q2}
+    parameters:
+      alpha0: {prior: flat}
+      gamma:  {prior: flat}
+      beta1:  {prior: flat}
+      alpha1: {prior: flat}
+      sigma:  {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - >-
+        d(log(PXM)) = alpha0 + gamma * (log(PXM(-1)) - log(PM(-1)) - beta1 * PXM_TREND / 100)
+        + alpha1 * d(log(PM)) + (1 - alpha1) * PI_E(-1) / 400
+        + e
+
+  services_export_prices:                          # (114)
+    inputs: [PC, PXS_TREND_1, PXS_TREND_2]
+    outputs: [PXS]
+    sample: {first: 1985Q1, last: 2018Q2}
+    parameters:
+      alpha0: {prior: flat}
+      gamma:  {prior: flat}
+      beta1:  {prior: flat}
+      beta2:  {prior: flat}
+      alpha1: {prior: flat}
+      sigma:  {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - >-
+        d(log(PXS)) = alpha0 + gamma * (log(PXS(-1)) - log(PC) - beta1 * PXS_TREND_1 / 100 - beta2 * PXS_TREND_2 / 100)
+        + alpha1 * d(log(PC)) + (1 - alpha1) * d(log(PXS(-1)))
+        + e
+
+  other_export_prices:                             # (115)
+    inputs: [PC, WPCOM, NUSD]
+    outputs: [PXO]
+    sample: {first: 1990Q1, last: 2018Q2}
+    parameters:
+      alpha0: {prior: flat}
+      gamma:  {prior: flat}
+      beta1:  {prior: flat}
+      alpha1: {prior: flat}
+      sigma:  {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - >-
+        d(log(PXO)) = alpha0 + gamma * (log(PXO(-1)) - beta1 * log(PC(-1)) - (1 - beta1) * (log(WPCOM(-1)) - log(NUSD(-1))))
+        + alpha1 * d(log(PC)) + (1 - alpha1) * (d(log(WPCOM)) - d(log(NUSD)))
+        + e
+
+  agricultural_export_prices:                      # (116)
+    inputs: [WPAG, NUSD, PI_E]
+    outputs: [PXAG]
+    sample: {first: 1985Q2, last: 2018Q2}
+    parameters:
+      alpha0: {prior: flat}
+      gamma:  {prior: flat}
+      alpha1: {prior: flat}
+      alpha2: {prior: flat}
+      alpha3: {prior: flat}
+      sigma:  {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - >-
+        d(log(PXAG)) = alpha0 + gamma * (log(PXAG(-1)) - log(WPAG(-1)) + log(NUSD))
+        + alpha1 * d(log(NUSD)) + alpha2 * d(log(WPAG)) + alpha3 * d(log(WPAG(-1))) + (1 - alpha2 - alpha3) * PI_E(-1) / 400
+        + e
+
+  ownership_transfer_cost_prices:                  # (117)
+    inputs: [PC, POTC_TREND_1, POTC_TREND_2, PI_E]
+    outputs: [POTC]
+    sample: {first: 1992Q1, last: 2018Q2}
+    parameters:
+      alpha0: {prior: flat}
+      gamma:  {prior: flat}
+      beta1:  {prior: flat}
+      beta2:  {prior: flat}
+      sigma:  {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - >-
+        d(log(POTC)) = alpha0 + gamma * (log(POTC(-1)) - log(PC(-1)) - beta1 * POTC_TREND_1 / 100 - beta2 * POTC_TREND_2 / 100)
+        + PI_E(-1) / 400
+        + e
+
+  terms_of_trade:                                  # (118)
+    inputs: [PX, PM]
+    outputs: [TOT]
+    equations:
+      - "TOT = PX / PM * 100"
+
+  # ---- 1.9 The labour market
+  employment:                                      # (119); estimated by two-stage least squares, so the printed coefficients
+    inputs: [Y, RLC, TLLA, TLLHPP, TDLLA, D_LE, TDLLPOP, TDLLHPP]
+    outputs: [LE]
+    parameters:
+      alpha0: {fixed: 0.10}
+      gamma:  {fixed: -0.05}
+      alpha1: {fixed: 0.49}
+      alpha2: {fixed: 0.18}
+      alpha3: {fixed: 0.09}
+      alpha4: {fixed: -0.17}
+      alpha5: {fixed: -0.01}
+      sigma:  {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - >-
+        d(log(LE)) = alpha0 + gamma * (log(LE(-1)) - log(Y(-1)) + 0.4 * (log(RLC(-1)) - TLLA(-1)) + TLLA(-1) + TLLHPP(-1))
+        + alpha1 * d(log(LE(-1))) + alpha2 * d(log(Y)) + alpha3 * d(log(Y(-1))) + alpha4 * (d(log(RLC)) - TDLLA(-1)) + alpha5 * D_LE
+        - (alpha2 + alpha3) * (TDLLA(-1) + TDLLPOP(-1) + TDLLHPP(-1)) + (1 - alpha1) * TDLLPOP(-1)
+        + e
+
+  unemployment_rate:                               # (120); estimated with a Kalman filter, so the printed coefficients
+    inputs: [LOKLAG, Y, TY, RULC]
+    outputs: [LUR]
+    parameters:
+      alpha1: {fixed: -20.04}
+      alpha2: {fixed: 8.34}
+      sigma:  {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - >-
+        d(LUR) = LOKLAG * d(LUR(-1)) + alpha1 * ((log(Y) - log(Y(-2))) / 2 - TY)
+        + alpha2 * (log(RULC(-2)) - log(RULC(-4))) / 2
+        + e
+
+  unemployment_persistence:                        # (121), the coefficient on the lagged change in the unemployment rate
+    outputs: [LOKLAG]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "LOKLAG = LOKLAG(-1) + e"
+
+  trend_output_growth:                             # (122), the growth of output at which unemployment is steady
+    inputs: [TDLLA, TDLLPOP, TDLLHPP]
+    outputs: [TY]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "TY = TDLLA + TDLLPOP + TDLLHPP + 0.95 * (TY(-1) - TDLLA(-1) - TDLLPOP(-1) - TDLLHPP(-1)) + e"
+
+  steady_unemployment_rate:                        # (123), the rate at which inflation does not accelerate
+    outputs: [TLUR]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "TLUR = TLUR(-1) + e"
+
+  unemployment_gap:                                # (124)
+    inputs: [LUR, TLUR]
+    outputs: [LURGAP]
+    equations:
+      - "LURGAP = LUR - TLUR"
+
+  labour_force:                                    # (125)
+    inputs: [LE, LUR]
+    outputs: [LF]
+    equations:
+      - "LF = LE / (1 - LUR / 100)"
+
+  participation_rate:                              # (126), per cent
+    inputs: [LF, LPOP]
+    outputs: [LPR]
+    equations:
+      - "LPR = LF / LPOP * 100"
+
+  working_age_population:                          # (127)
+    inputs: [TDLLPOP, TLLPOP]
+    outputs: [LPOP]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "d(log(LPOP)) = TDLLPOP - 0.005 * (log(LPOP(-1)) - TLLPOP(-1)) + e"
+
+  average_hours:                                   # hours worked per employee follow their trend
+    inputs: [TLLHPP]
+    outputs: [LHPP]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "log(LHPP) = TLLHPP + e"
+
+  # ---- 1.10 Interest and exchange rates
   real_cash_rate:                                  # (129)
     inputs: [NCR, PTM]
     outputs: [RCR]
@@ -94,41 +1397,440 @@ blocks:
     inputs: [RSTAR, PTM, LURGAP, LUR]
     outputs: [NCR]
     parameters:
-      target: {fixed: 2.5}                         # the inflation target, per cent a year
       sigma:  {prior: flat, domain: positive}
     shocks:
       e: normal(0, sigma)
     equations:
       - >-
         NCR = 0.7 * NCR(-1)
-        + 0.3 * (RSTAR + 2 * (PTM / PTM(-4) * 100 - 100) - target - 2 * LURGAP)
+        + 0.3 * (RSTAR + 2 * (PTM / PTM(-4) * 100 - 100) - inflation_target - 2 * LURGAP)
         - (LUR - LUR(-2))
         + e
 
+  two_year_yield:                                  # (130); simulated in the public workfile, so the printed coefficients
+    inputs: [RSTAR, PI_E, NCR]
+    outputs: [N2R]
+    parameters:
+      alpha1: {fixed: 0.83}
+      alpha2: {fixed: -0.15}
+      sigma:  {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "N2R = alpha1 * N2R(-1) + (1 - alpha1) * (alpha2 + RSTAR + PI_E + 0.52 * (NCR - RSTAR - PI_E)) + e"
+
+  real_two_year_yield:                             # (131)
+    inputs: [N2R, PTM]
+    outputs: [R2R]
+    equations:
+      - "R2R = 100 * (1 + N2R / 100) / (PTM / PTM(-4)) - 100"
+
+  ten_year_yield:                                  # (132); simulated in the public workfile, so the printed coefficients
+    inputs: [RSTAR, PI_E, NCR]
+    outputs: [N10R]
+    parameters:
+      alpha0: {fixed: 0.90}
+      alpha1: {fixed: 0.16}
+      sigma:  {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "N10R = alpha0 * N10R(-1) + (1 - alpha0) * (alpha1 + RSTAR + PI_E + 0.25 * (NCR - RSTAR - PI_E)) + e"
+
+  business_lending_rate:                           # (133)
+    inputs: [NCR, NBRSP]
+    outputs: [NBR]
+    equations:
+      - "NBR = NCR + NBRSP"
+
+  business_lending_spread:                         # (134)
+    inputs: [LURGAP]
+    outputs: [NBRSP]
+    sample: {first: 1993Q1, last: 2018Q2}
+    parameters:
+      alpha0: {prior: flat}
+      alpha1: {prior: flat}
+      alpha2: {prior: flat}
+      sigma:  {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "NBRSP = alpha0 + alpha1 * NBRSP(-1) + alpha2 * LURGAP + e"
+
+  mortgage_spread:                                 # (136), the mortgage rate less the cash rate
+    inputs: [D_NSP]
+    outputs: [NSP]
+    sample: {first: 1998Q1, last: 2018Q2}
+    parameters:
+      alpha0: {prior: flat}
+      alpha1: {prior: flat}
+      alpha2: {prior: flat}
+      sigma:  {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "NSP = (1 - alpha2) * (alpha0 + alpha1 * D_NSP) + alpha2 * NSP(-1) + e"
+
+  mortgage_rate:                                   # (137)
+    inputs: [NCR, NSP]
+    outputs: [NMR]
+    equations:
+      - "NMR = NCR + NSP"
+
+  real_mortgage_rate:                              # (138)
+    inputs: [NMR, PTM]
+    outputs: [RMR]
+    equations:
+      - "RMR = 100 * (1 + NMR / 100) / (PTM / PTM(-4)) - 100"
+
+  neutral_rate:                                    # (139); the appendix does not print the long-run value
+    outputs: [RSTAR]
+    parameters:
+      long_run: {prior: flat}
+      sigma:    {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "RSTAR = 0.95 * RSTAR(-1) + 0.05 * long_run + e"
+
+  real_exchange_rate:                              # (140), the real trade-weighted index; world interest rates are simulated in the public workfile, so the printed coefficients
+    inputs: [TOT, WR2SP]
+    outputs: [RTWI]
+    parameters:
+      alpha0: {fixed: 0.43}
+      gamma:  {fixed: -0.22}
+      beta1:  {fixed: 0.65}
+      alpha1: {fixed: 0.22}
+      long_run_spread: {prior: flat}               # of the 2-year yield spread; the appendix does not print it
+      sigma:  {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - >-
+        d(log(RTWI)) = alpha0 + gamma * (log(RTWI(-1)) - beta1 * log(TOT(-1)) + 3.5 * (WR2SP(-1) - long_run_spread) / 100)
+        + alpha1 * d(log(TOT)) - 5 * d(WR2SP) / 100
+        + e
+
+  nominal_exchange_rate:                           # (141), the nominal trade-weighted index
+    inputs: [RTWI, WP, PTM]
+    outputs: [NTWI]
+    equations:
+      - "d(log(NTWI)) = d(log(RTWI)) + d(log(WP)) - d(log(PTM))"
+
+  us_dollar_exchange_rate:                         # (142)
+    inputs: [NTWI]
+    outputs: [NUSD]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "d(log(NUSD)) = d(log(NTWI)) + e"
+
+  export_weighted_exchange_rate:                   # (143), real
+    inputs: [RTWI]
+    outputs: [REWI]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "REWI = REWI(-1) * RTWI / RTWI(-1) + e"
+
+  # ---- 1.11 The world
+  world_output:                                    # (144), the output of major trading partners
+    outputs: [WY]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - >-
+        d(log(WY)) = log(1 + population_growth / 100) / 4 + log(1 + productivity_growth / 100) / 4
+        + 0.9 * (d(log(WY(-1))) - log(1 + population_growth / 100) / 4 - log(1 + productivity_growth / 100) / 4)
+        + e
+
+  world_prices:                                    # (145), consumer prices of major trading partners
+    outputs: [WP]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "d(log(WP)) = 0.9 * d(log(WP(-1))) + 0.1 * inflation_target / 400 + e"
+
+  world_export_prices:                             # (146), as the appendix prints it
+    inputs: [WP]
+    outputs: [WPX]
+    parameters: {sigma: {prior: flat, domain: positive}}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "d(log(WPX)) = 0.25 * d(log(WPX(-1))) + 0.75 * d(log(WP(-1))) + e"
+
+  world_agricultural_prices:                       # (147); world prices are simulated in the public workfile, so the printed coefficients
+    inputs: [WP, PI_E]
+    outputs: [WPAG]
+    parameters:
+      alpha0: {fixed: -0.03}
+      gamma:  {fixed: -0.06}
+      alpha1: {fixed: 0.38}
+      sigma:  {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - >-
+        d(log(WPAG)) = alpha0 + gamma * (log(WPAG(-1)) - log(WP(-1))) + alpha1 * d(log(WPAG(-1))) + (1 - alpha1) * PI_E / 400
+        + e
+
+  commodity_prices:                                # (148), in US dollars; the appendix does not print the long-run real price
+    inputs: [WP]
+    outputs: [WPCOM]
+    parameters:
+      long_run: {prior: flat}                      # the logarithm of the long-run price relative to world prices
+      sigma:    {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - >-
+        d(log(WPCOM)) = 0.2 * (log(WPCOM(-1)) - log(WPCOM(-5))) / 4 + 0.8 * inflation_target / 400
+        - 0.05 * (log(WPCOM(-1)) - log(WP(-1)) - long_run)
+        + e
+
+  world_oil_prices:                                # (149); simulated in the public workfile, so the printed coefficients
+    inputs: [WP, PI_E]
+    outputs: [WPOIL]
+    parameters:
+      alpha0: {fixed: -0.06}
+      gamma:  {fixed: -0.05}
+      alpha1: {fixed: 0.23}
+      sigma:  {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - >-
+        d(log(WPOIL)) = alpha0 + gamma * (log(WPOIL(-1)) - log(WP(-1))) + alpha1 * d(log(WPOIL(-1))) + (1 - alpha1) * PI_E / 400
+        + e
+
+  world_real_rate:                                 # (150), the world real policy rate; the appendix does not print the long-run value
+    outputs: [WRR]
+    parameters:
+      long_run: {prior: flat}
+      sigma:    {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "WRR = 0.95 * WRR(-1) + 0.05 * long_run + e"
+
+  world_rate_spread:                               # (151), the world real policy rate less the real cash rate
+    inputs: [WRR, RCR]
+    outputs: [WRSP]
+    equations:
+      - "WRSP = WRR - RCR"
+
+  world_two_year_rate:                             # (152), real; the appendix does not print the long-run gap
+    inputs: [WRR]
+    outputs: [WR2R]
+    parameters:
+      long_run_gap: {prior: flat}
+      sigma:        {prior: flat, domain: positive}
+    shocks: {e: "normal(0, sigma)"}
+    equations:
+      - "WR2R = WRR + 0.99 * (WR2R(-1) - WRR(-1)) + 0.01 * long_run_gap + e"
+
+  world_two_year_spread:                           # the world real 2-year rate less the real 2-year yield
+    inputs: [WR2R, R2R]
+    outputs: [WR2SP]
+    equations:
+      - "WR2SP = WR2R - R2R"
+
 data:
-  rc:      {observes: RC}
-  nhoy:    {observes: NHOY}
-  hoy:     {observes: HOY}
-  nhs:     {observes: NHS}
-  nhsr:    {observes: NHSR}
-  nhdy:    {observes: NHDY}
-  hdy:     {observes: HDY}
-  rcr:     {observes: RCR}
-  ncr:     {observes: NCR}
-  hnw:     {feeds: HNW}
-  hcoe:    {feeds: HCOE}
-  lur:     {feeds: LUR}
-  tdlla:   {feeds: TDLLA}
-  tdllpop: {feeds: TDLLPOP}
-  tdllhpp: {feeds: TDLLHPP}
-  dum_rc:  {feeds: DUM_RC}
-  nhcoe:   {feeds: NHCOE}
-  ny:      {feeds: NY}
-  nc:      {feeds: NC}
-  kidc:    {feeds: KIDC}
-  pi_e:    {feeds: PI_E}
-  nmr:     {feeds: NMR}
-  pc:      {feeds: PC}
-  ptm:     {feeds: PTM}
-  rstar:   {feeds: RSTAR}
-  lurgap:  {feeds: LURGAP}
+  tlla:         {observes: TLLA}
+  tdlla:        {observes: TDLLA}
+  tllhpp:       {observes: TLLHPP}
+  tdllhpp:      {observes: TDLLHPP}
+  tllpop:       {observes: TLLPOP}
+  tdllpop:      {observes: TDLLPOP}
+  pi_e:         {observes: PI_E}
+  rc:           {observes: RC}
+  hdy:          {observes: HDY}
+  hnw:          {observes: HNW}
+  rcr:          {observes: RCR}
+  hcoe:         {observes: HCOE}
+  hoy:          {observes: HOY}
+  lur:          {observes: LUR}
+  nhoy:         {observes: NHOY}
+  ny:           {observes: NY}
+  nhcoe:        {observes: NHCOE}
+  nmr:          {observes: NMR}
+  pc:           {observes: PC}
+  nhdy:         {observes: NHDY}
+  nhs:          {observes: NHS}
+  nc:           {observes: NC}
+  kidc:         {observes: KIDC}
+  nhsr:         {observes: NHSR}
+  eq_e:         {observes: EQ_E}
+  wpcom:        {observes: WPCOM}
+  wp:           {observes: WP}
+  nhfa:         {observes: NHFA}
+  peqi:         {observes: PEQI}
+  nhnfa:        {observes: NHNFA}
+  ph:           {observes: PH}
+  kid:          {observes: KID}
+  nha:          {observes: NHA}
+  nhc:          {observes: NHC}
+  rmr:          {observes: RMR}
+  nhcl:         {observes: NHCL}
+  nhol:         {observes: NHOL}
+  nhl:          {observes: NHL}
+  nhnw:         {observes: NHNW}
+  id:           {observes: ID}
+  pid:          {observes: PID}
+  rph:          {observes: RPH}
+  prt:          {observes: PRT}
+  otc:          {observes: OTC}
+  potc:         {observes: POTC}
+  ptm:          {observes: PTM}
+  iddr:         {observes: IDDR}
+  ibn:          {observes: IBN}
+  gne:          {observes: GNE}
+  ibcr:         {observes: IBCR}
+  pgne:         {observes: PGNE}
+  pibn:         {observes: PIBN}
+  ibndr:        {observes: IBNDR}
+  nibre:        {observes: NIBRE}
+  ibre:         {observes: IBRE}
+  y:            {observes: Y}
+  pxre:         {observes: PXRE}
+  pibre:        {observes: PIBRE}
+  ibredr:       {observes: IBREDR}
+  ib:           {observes: IB}
+  ibey:         {observes: IBEY}
+  n2r:          {observes: N2R}
+  nbr:          {observes: NBR}
+  ncr:          {observes: NCR}
+  rbr:          {observes: RBR}
+  ibctr:        {observes: IBCTR}
+  ibndra:       {observes: IBNDRA}
+  ibdsr:        {observes: IBDSR}
+  n10r:         {observes: N10R}
+  kibn:         {observes: KIBN}
+  kibre:        {observes: KIBRE}
+  kv:           {observes: KV}
+  v:            {observes: V}
+  gi:           {observes: GI}
+  lurgap:       {observes: LURGAP}
+  gc:           {observes: GC}
+  g:            {observes: G}
+  m:            {observes: M}
+  iad:          {observes: IAD}
+  pm:           {observes: PM}
+  pdfd:         {observes: PDFD}
+  iad_w_c:      {observes: IAD_W_C}
+  iad_w_i:      {observes: IAD_W_I}
+  iad_w_gi:     {observes: IAD_W_GI}
+  iad_w_gc:     {observes: IAD_W_GC}
+  x:            {observes: X}
+  iad_w_x:      {observes: IAD_W_X}
+  xm:           {observes: XM}
+  wy:           {observes: WY}
+  rewi:         {observes: REWI}
+  xm_c:         {observes: XM_C}
+  xs:           {observes: XS}
+  xs_c:         {observes: XS_C}
+  xag:          {observes: XAG}
+  xo:           {observes: XO}
+  xre:          {observes: XRE}
+  xre_c:        {observes: XRE_C}
+  at:           {observes: AT}
+  dfd:          {observes: DFD}
+  dfdx:         {observes: DFDX}
+  sd:           {observes: SD}
+  nid:          {observes: NID}
+  notc:         {observes: NOTC}
+  nib:          {observes: NIB}
+  nibn:         {observes: NIBN}
+  ng:           {observes: NG}
+  pg:           {observes: PG}
+  nv:           {observes: NV}
+  nxre:         {observes: NXRE}
+  nxm:          {observes: NXM}
+  pxm:          {observes: PXM}
+  nxs:          {observes: NXS}
+  pxs:          {observes: PXS}
+  nxo:          {observes: NXO}
+  pxo:          {observes: PXO}
+  nxag:         {observes: NXAG}
+  pxag:         {observes: PXAG}
+  nx:           {observes: NX}
+  nm:           {observes: NM}
+  nat:          {observes: NAT}
+  ndfd:         {observes: NDFD}
+  ngne:         {observes: NGNE}
+  nsd:          {observes: NSD}
+  pw:           {observes: PW}
+  py:           {observes: PY}
+  pae:          {observes: PAE}
+  le:           {observes: LE}
+  lhpp:         {observes: LHPP}
+  nulc:         {observes: NULC}
+  nulcbs:       {observes: NULCBS}
+  rlc:          {observes: RLC}
+  rulc:         {observes: RULC}
+  wpx:          {observes: WPX}
+  ntwi:         {observes: NTWI}
+  wpoil:        {observes: WPOIL}
+  poil:         {observes: POIL}
+  pmcg:         {observes: PMCG}
+  pex:          {observes: PEX}
+  p:            {observes: P}
+  nusd:         {observes: NUSD}
+  px:           {observes: PX}
+  pib:          {observes: PIB}
+  wpag:         {observes: WPAG}
+  tot:          {observes: TOT}
+  loklag:       {observes: LOKLAG}
+  ty:           {observes: TY}
+  tlur:         {observes: TLUR}
+  lf:           {observes: LF}
+  lpr:          {observes: LPR}
+  lpop:         {observes: LPOP}
+  rstar:        {observes: RSTAR}
+  r2r:          {observes: R2R}
+  nbrsp:        {observes: NBRSP}
+  nsp:          {observes: NSP}
+  rtwi:         {observes: RTWI}
+  wr2sp:        {observes: WR2SP}
+  wrr:          {observes: WRR}
+  wrsp:         {observes: WRSP}
+  wr2r:         {observes: WR2R}
+  dum_rc:       {feeds: DUM_RC}
+  d_gstdec:     {feeds: D_GSTDEC}
+  d_gstsep:     {feeds: D_GSTSEP}
+  d_gstjun:     {feeds: D_GSTJUN}
+  d_gstmar:     {feeds: D_GSTMAR}
+  d_oly:        {feeds: D_OLY}
+  d_ibre_1:     {feeds: D_IBRE_1}
+  d_ibre_2:     {feeds: D_IBRE_2}
+  d_ibre_3:     {feeds: D_IBRE_3}
+  d_ibre_4:     {feeds: D_IBRE_4}
+  d_ibre_5:     {feeds: D_IBRE_5}
+  dum_2008q4:   {feeds: DUM_2008Q4}
+  d_olyx:       {feeds: D_OLYX}
+  d_rbagold:    {feeds: D_RBAGOLD}
+  tadp:         {feeds: TADP}
+  d_afc1:       {feeds: D_AFC1}
+  d_afc2:       {feeds: D_AFC2}
+  d_afc3:       {feeds: D_AFC3}
+  d_afc4:       {feeds: D_AFC4}
+  d_afc5:       {feeds: D_AFC5}
+  d_cpmcg:      {feeds: D_CPMCG}
+  pc_trend:     {feeds: PC_TREND}
+  pid_trend:    {feeds: PID_TREND}
+  pibn_trend_1: {feeds: PIBN_TREND_1}
+  pibn_trend_2: {feeds: PIBN_TREND_2}
+  pibre_dum1:   {feeds: PIBRE_DUM1}
+  pibre_dum2:   {feeds: PIBRE_DUM2}
+  pibre_dum3:   {feeds: PIBRE_DUM3}
+  pibre_dum4:   {feeds: PIBRE_DUM4}
+  pxm_trend:    {feeds: PXM_TREND}
+  pxs_trend_1:  {feeds: PXS_TREND_1}
+  pxs_trend_2:  {feeds: PXS_TREND_2}
+  potc_trend_1: {feeds: POTC_TREND_1}
+  potc_trend_2: {feeds: POTC_TREND_2}
+  d_le:         {feeds: D_LE}
+  d_nsp:        {feeds: D_NSP}
+
+# The paper's first experiment, as its public program sets it up: from 2019Q1 the cash rate is held 1 percentage point above
+# baseline for four quarters, by the shock to its rule, and then follows the rule; the neutral rate and public consumption and
+# investment are held on their baseline paths for ten years.
+scenarios:
+  cash_rate_rise:
+    periods: 44
+    start: 2019Q1
+    hold:
+      - {variable: NCR, adjusting: cash_rate.e, add: 1.0, periods: 4}
+      - {variable: RSTAR, adjusting: neutral_rate.e, periods: 40}
+      - {variable: GC, adjusting: public_consumption.e, periods: 40}
+      - {variable: GI, adjusting: public_investment.e, periods: 40}

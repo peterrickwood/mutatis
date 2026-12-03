@@ -126,3 +126,31 @@ def test_every_posterior_draw_gives_a_scenario_path(tmp_path):
     np.testing.assert_allclose(response["mean"][:2], [1.0, 1.0], atol=1e-8)
     assert np.all(np.asarray(response["sd"][:2]) < 1e-8) and np.all(np.asarray(response["sd"][2:]) > 0)
     assert 0 < response["mean"][5] < response["mean"][2] < 1.0
+
+
+def test_a_variable_in_large_levels_is_held_to_the_precision_of_its_own_size():
+    """Held variables in the hundreds of thousands: the adjusting shock is found to rounding error of the variable's size, not
+    to a fixed number of decimals, which arithmetic at that size cannot deliver."""
+    from mutatis.measure.data import Dataset, quarters
+    from mutatis.quantities.scenario import scenario_paths
+    from tests.solve.test_step import INCOME
+
+    n = 16
+    grow = 1.01 ** np.arange(n)
+    N, K, P, B = 778273.4524427993 * grow, 353459.8706687796 * grow, 154.3624991465423 * 1.002 ** np.arange(n), 503118.83018481976 * grow
+    X = np.empty(n)
+    X[0] = 153020.44618221774
+    for t in range(1, n):
+        X[t] = X[t - 1] * np.exp(-0.28 - 0.26 * (np.log(X[t - 1]) - np.log(N[t - 1] - K[t - 1])))
+    S = K + X
+    V = S - B - K / 7
+    dataset = Dataset(quarters("2000Q1", n), {"X": X, "S": S, "R": S / P, "V": V, "W": V / (S - K / 7), "N": N, "K": K, "P": P, "B": B})
+    problem = prepare(load_model(INCOME), dataset, route="by_block")
+    solved = problem.solve({k: jnp.asarray(v) for k, v in problem.layout.fixed.items()})
+    labels = problem.system.variable_labels
+    scenario = Scenario(periods=8, start="2001Q1", hold=(Hold("S", "other.e", scale=1.01, periods=6),))
+    baseline, held = (np.asarray(path) for path in scenario_paths(problem.system, solved, scenario, problem.data))
+    np.testing.assert_allclose(baseline[:, labels.index("S")], S[4:12], rtol=1e-12)                  # no shocks: the data's own path
+    assert np.all(np.isfinite(held))
+    np.testing.assert_allclose(held[:6, labels.index("S")], 1.01 * baseline[:6, labels.index("S")], rtol=1e-12)
+    np.testing.assert_allclose(held[:6, labels.index("X")], 1.01 * S[4:10] - K[4:10], rtol=1e-11)   # what the identity S = K + X then requires

@@ -1,5 +1,6 @@
 """Stage 6 (slow tier): MARTIN, the Reserve Bank of Australia's macroeconometric model (Ballantyne and others 2019), written
-as a specification from the paper's online appendix (demos/ballantyne_et_al2019), on the data of the bank's public workfile.
+whole as a specification from the paper's online appendix (demos/ballantyne_et_al2019), on the data of the bank's public workfile.
+About eight minutes.
 Needs network access the first time (the workfile is downloaded per the demonstration's manifest; nothing from it is stored).
 
 Run: .venv/bin/python -m pytest -m slow -s tests/test_stage6_ballantyne_et_al2019.py
@@ -13,6 +14,11 @@ What "reproduced" means here was fixed before anything was run (decision 88):
   to the printed digits (reference/coefficients.csv). The exceptions are marked there and described in reference/README.md;
   the test fails if a marked one matches after all.
 - The regression statistics the appendix prints are shown beside ours, with no pass mark (reference/statistics.csv).
+- The response to a rise in the cash rate, set up as the paper's public program sets it up, is shown beside the paper's
+  published responses, with no pass mark.
+
+Equations that cannot be re-estimated from the public workfile take their printed coefficients (reference/README.md says which
+and why, and lists every difference found between the appendix and the workfile).
 """
 
 import csv
@@ -106,29 +112,61 @@ def test_regression_statistics_beside_the_printed_ones(estimated, dataset):
         assert np.all(np.isfinite(list(ours.values())))
 
 
-def test_on_the_excerpt_a_cash_rate_rise_moves_what_its_equations_say(estimated, dataset):
-    """Not the paper's experiment, which needs the whole model: a check of the scenario on the blocks written so far, from a
-    date inside the data so that everything the excerpt takes from the rest of the model is fed. The cash rate is held 1 point
-    above baseline for four quarters with its rule's shock adjusting, then released. With inflation and unemployment fed, the
-    rule alone brings it back: the gap is 0.7 to the power of the quarters since release. The real cash rate's gap is the
-    cash rate's divided by inflation over the year. Consumption falls through the real cash rate in its long-run term."""
-    from mutatis.quantities.expressions import evaluate_quantity
-    from mutatis.spec import edits as e
-    from mutatis.spec.model import Hold, Scenario
+def _published(dataset_manifest, sheet, columns):
+    """The MARTIN columns of one sheet of the paper's published graph data (in the same archive as the workfile): quarter by quarter."""
+    import io
+    import zipfile
 
-    result, _ = estimated
-    scenario = Scenario(periods=12, start="2010Q1", hold=(Hold("NCR", "cash_rate.e", add=1.0, periods=4),))
-    model = e.AddScenario("cash_rate_rise", scenario).apply(load_model((DEMO / "model.yaml").read_text()))
-    problem = prepare(model, dataset, route="by_block")
+    import openpyxl
+    import yaml
+
+    from mutatis.measure.manifest import fetch
+
+    source = yaml.safe_load(dataset_manifest.read_text())["source"]
+    with zipfile.ZipFile(fetch(source["url"], source["sha256"])) as archive:
+        rows = list(openpyxl.load_workbook(io.BytesIO(archive.read("rdp-2019-07-graph-data.xlsx")), read_only=True, data_only=True)[sheet].iter_rows(values_only=True))
+    rows = [r for r in rows if isinstance(r[0], (int, float)) and not isinstance(r[0], bool)]
+    assert [int(r[0]) for r in rows] == list(range(len(rows))), "the sheet's rows are quarters 0, 1, 2, ..."
+    return {name: np.array([float(r[column]) for r in rows]) for name, column in columns.items()}
+
+
+def test_the_papers_cash_rate_rise_beside_its_published_responses(estimated, dataset):
+    """The specification's own scenario, set up as the paper's public program sets up its first experiment: from 2019Q1 the cash
+    rate is held 1 percentage point above baseline for four quarters and then follows its rule, with the neutral rate and
+    public consumption and investment held on their baseline paths. Computed at the peak, and shown beside the responses the
+    paper publishes (its Figures 12 and 13) with no pass mark: the paper's come from the bank's internal data, the public
+    workfile replaces about twenty series with simulated ones, and a third of the estimated equations here take coefficients
+    to the two decimals the appendix prints (decision 88, part 3). Asserted: what is held is held, and every path is a number."""
+    from mutatis.quantities.expressions import evaluate_quantity
+
+    result, problem = estimated
+    scenario = problem.system.scenarios["cash_rate_rise"]
     peak = {name: jnp.asarray(np.reshape([result.summary["parameters"][label]["peak"] for label in runs._element_labels(name, info.axes, problem.system.sets)], info.shape))
             for name, info in problem.system.parameters.items() if info.kind != "fixed"}
     ctx = problem.context({**problem.layout.fixed, **peak})
-    gap = lambda v: np.asarray(evaluate_quantity(f"scenario(cash_rate_rise, {v}) - baseline(cash_rate_rise, {v})", ctx))
-    np.testing.assert_allclose(gap("NCR"), [1.0] * 4 + [0.7**k for k in range(1, 9)], atol=1e-9)
-    t0, ptm = dataset.dates.index("2010Q1"), dataset.series["ptm"]
-    np.testing.assert_allclose(gap("RCR"), gap("NCR") / (ptm[t0:t0 + 12] / ptm[t0 - 4:t0 + 8]), rtol=1e-9)
-    spending = np.asarray(evaluate_quantity("100 * (scenario(cash_rate_rise, RC) / baseline(cash_rate_rise, RC) - 1)", ctx))
-    print("\n   consumption, per cent from baseline, quarters 0 to 11:", np.round(spending, 4))
-    assert spending[0] == 0.0 and np.all(spending[1:] < 0) and np.all(np.diff(spending[:6]) < 0)
-    gamma = float(peak["consumption.gamma"])
-    np.testing.assert_allclose(spending[1], 100 * (np.exp(gamma * 0.5 * gap("RCR")[0] / 100) - 1), rtol=1e-8)   # one quarter after: only the real rate has moved
+    path = lambda which, v: np.asarray(evaluate_quantity(f"{which}(cash_rate_rise, {v})", ctx))
+    gap = lambda v: path("scenario", v) - path("baseline", v)
+    per_cent = lambda v: 100 * (path("scenario", v) / path("baseline", v) - 1)
+    t0 = dataset.dates.index(scenario.start)
+
+    def over_the_year(v):   # the growth over four quarters, in per cent: scenario less baseline
+        before = dataset.series[v.lower()][t0 - 4:t0]
+        growth = lambda x: 100 * (x / np.concatenate([before, x[:-4]]) - 1)
+        return growth(path("scenario", v)) - growth(path("baseline", v))
+
+    np.testing.assert_allclose(gap("NCR")[:4], 1.0, atol=1e-8)
+    for held in ("RSTAR", "GC", "GI"):
+        np.testing.assert_allclose(path("scenario", held)[:40], path("baseline", held)[:40], rtol=1e-9)
+    ours = {"cash rate": gap("NCR"), "output": per_cent("Y"), "unemployment rate": gap("LUR"), "trimmed mean inflation": over_the_year("PTM"),
+            "wage growth": over_the_year("PW"), "real exchange rate": per_cent("RTWI"), "consumption": per_cent("RC"),
+            "dwelling investment": per_cent("ID"), "business investment": per_cent("IB"), "resource exports": per_cent("XRE"), "imports": per_cent("M")}
+    paper = {**_published(DEMO / "data.yaml", "Figure 12", {"cash rate": 1, "output": 3, "unemployment rate": 5, "trimmed mean inflation": 6, "wage growth": 8, "real exchange rate": 10}),
+             **_published(DEMO / "data.yaml", "Figure 13", {"consumption": 1, "dwelling investment": 3, "business investment": 5, "resource exports": 9, "imports": 11})}
+    quarters = [0, 1, 2, 3, 4, 6, 8, 12, 16, 20, 28, 36]
+    print("\n   response to the cash rate held 1 point above baseline for four quarters; ours, then the paper's, at quarters " + " ".join(str(q) for q in quarters))
+    for name, values in ours.items():
+        assert np.all(np.isfinite(values)), name
+        print(f"   {name:24s} ours  " + " ".join(f"{values[q]:7.3f}" for q in quarters))
+        print(f"   {'':24s} paper " + " ".join(f"{paper[name][q]:7.3f}" for q in quarters))
+        lowest, theirs = int(np.argmin(values[:40])), int(np.argmin(paper[name][:40]))
+        print(f"   {'':24s} lowest: ours {values[lowest]:.3f} in quarter {lowest}; the paper's {paper[name][theirs]:.3f} in quarter {theirs}")

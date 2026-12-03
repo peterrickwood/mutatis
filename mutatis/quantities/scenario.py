@@ -62,9 +62,11 @@ def start_of(system: System, scenario: Scenario, data: Arranged | None):
 
 
 def _miss(adjustment, args):
-    """How far the held variables are from their targets after a step with the adjusting shocks at `adjustment`."""
+    """How far the held variables are from their targets after a step with the adjusting shocks at `adjustment`, each measured
+    against the size of its target: a variable in the hundreds of thousands can be put on its path only to rounding error of
+    that size, which a fixed number of decimals would never accept."""
     solved, state, outside, target, zero, shocks, variables = args
-    return solved.step(state, zero.at[shocks].set(adjustment), outside)[variables] - target
+    return (solved.step(state, zero.at[shocks].set(adjustment), outside)[variables] - target) / (1.0 + jnp.abs(target))
 
 
 def scenario_paths(system: System, solved: SolvedModel, scenario: Scenario, data: Arranged | None = None):

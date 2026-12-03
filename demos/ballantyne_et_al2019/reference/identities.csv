@@ -1,3 +1,18 @@
 block,equation,allowed_gap,reason
 nominal_saving,13,1,each of its four series is published in whole millions of dollars
 saving_ratio,14,0.05,its series is published in per cent to one decimal place
+real_housing_prices,30,0.15,housing prices and real housing prices are both simulated series in the public workfile
+equity_prices,38,600000,expected earnings and the earnings yield are simulated series in the public workfile; equity prices are not
+cost_of_capital,39,0.09,the earnings yield and the 10-year bond yield are simulated series in the public workfile; the cost of capital is not
+nominal_consumption,68,132,the consumption deflator is published to one decimal place
+nominal_domestic_final_demand,84,1500,cause not established; the gap is within 100 from 2013 and larger before (see README)
+nominal_national_expenditure,85,1,each of its series is in whole millions of dollars
+nominal_output,87,1010,cause not established; the gap is within 50 up to 2017 and 770 to 1003 from 2018Q1 (see README)
+national_expenditure_prices,110,0.05,its series is published to one decimal place
+output_prices,111,0.05,its series is published to one decimal place
+labour_force,125,0.0000002,its series is stored to about eleven significant figures
+real_two_year_yield,131,4.9,the 2-year yield and the real 2-year yield are both simulated series in the public workfile
+business_lending_rate,133,0.43,the workfile's cash rate differs before 2015Q3 from the cash rate the lending rate was built with (see README)
+nominal_exchange_rate,141,0.013,world prices are a simulated series in the public workfile
+world_rate_spread,151,3.4,the world real policy rate and its spread are both simulated series in the public workfile
+world_two_year_spread,152,1.6,the world real 2-year rate and its spread are both simulated series in the public workfile

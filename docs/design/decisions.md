@@ -1244,3 +1244,19 @@ each equation's form and sample; what goes in the repository is the specificatio
 demonstration's `reference/README.md`, one sentence per difference stating the fact. No equation text, series or code from
 the workfile is stored (decision 86 stands). Alternative: the appendix alone (does not reproduce the published numbers, and
 the reason would stay unknown).
+
+**94. How the whole of MARTIN is written, where the appendix leaves a choice (2026-12-03).** Rules applied to all 152
+equations, each a consequence of decisions 86, 88 and 93. (a) An equation the appendix prints with a shock but which holds
+exactly at the data, and which the workfile has as an identity, is written as an identity: a shock whose every value is zero
+has no size to estimate. (b) An estimated equation that cannot be re-estimated from the public workfile (a simulated series
+in it, or another estimation method) has its coefficients fixed at the printed values, to the printed decimals; the workfile's
+own full-precision values are not copied (decision 86). (c) A long-run value the appendix names but does not print (the
+neutral rate's, the world real rate's, three others) is a parameter with a flat prior, so it takes the value at which that
+equation's residuals average zero; the two long-run growth rates, which are recognisable in the workfile as 1.5 and 1.25
+per cent a year, are fixed at those. (d) Every shock's standard deviation has a flat prior: the appendix prints none. (e) The
+workfile's reporting identities (growth rates, a few ratios nothing else uses) are not written. (f) The data manifest's
+sample runs to 2029Q4: the series end in 2019Q1, but the dummies and time trends the model takes as given continue, and the
+scenario needs them. (g) The paper's experiment is a `scenarios:` entry with the public program's own set-up: which
+variables are held, for how long, and from when. Alternatives: for (b), estimating on the simulated series (numbers with no
+meaning); for (c), zero or a guess; for (f), a way to say how an outside variable continues past the data (a new part of
+the specification, not needed while the workfile has the values).
