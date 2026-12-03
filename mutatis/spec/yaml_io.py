@@ -123,7 +123,7 @@ def scenario_to_dict(scenario: Scenario) -> dict:
 
 
 def model_from_dict(value: dict) -> Model:
-    _check_keys("model", value, {"model", "time", "sets", "calendar", "expectations", "parameters", "blocks", "data", "restrictions", "scenarios"})
+    _check_keys("model", value, {"model", "time", "sets", "calendar", "expectations", "parameters", "blocks", "data", "restrictions", "scenarios", "concepts"})
     blocks = {}
     for key, block in (value.get("blocks") or {}).items():
         name, over = parse_block_key(key)
@@ -135,13 +135,17 @@ def model_from_dict(value: dict) -> Model:
     for name, restriction in (value.get("restrictions") or {}).items():
         _check_keys(f"restrictions.{name}", restriction, {"quantity", "require"})
         restrictions[str(name)] = Restriction(str(restriction["quantity"]), str(restriction["require"]))
-    return Model(name=str(value["model"]), time=value.get("time", "quarterly"),
-                 sets={k: _set_elements(f"sets.{k}", v) for k, v in (value.get("sets") or {}).items()},
-                 calendar={k: str(v) for k, v in (value.get("calendar") or {}).items()}, expectations=str(value.get("expectations", "rational")),
-                 parameters={k: parameter_from_dict(f"parameters.{k}", v) for k, v in (value.get("parameters") or {}).items()},
-                 blocks=blocks, data={str(k): data_link_from_dict(f"data.{k}", v) for k, v in (value.get("data") or {}).items()},
-                 restrictions=restrictions,
-                 scenarios={str(k): scenario_from_dict(f"scenarios.{k}", v) for k, v in (value.get("scenarios") or {}).items()})
+    try:
+        return Model(name=str(value["model"]), time=value.get("time", "quarterly"),
+                     sets={k: _set_elements(f"sets.{k}", v) for k, v in (value.get("sets") or {}).items()},
+                     calendar={k: str(v) for k, v in (value.get("calendar") or {}).items()}, expectations=str(value.get("expectations", "rational")),
+                     parameters={k: parameter_from_dict(f"parameters.{k}", v) for k, v in (value.get("parameters") or {}).items()},
+                     blocks=blocks, data={str(k): data_link_from_dict(f"data.{k}", v) for k, v in (value.get("data") or {}).items()},
+                     restrictions=restrictions,
+                     scenarios={str(k): scenario_from_dict(f"scenarios.{k}", v) for k, v in (value.get("scenarios") or {}).items()},
+                     concepts={str(k): str(v) for k, v in (value.get("concepts") or {}).items()})
+    except ValueError as error:
+        raise SpecError(f"model: {error}") from None
 
 
 def load_model(text: str) -> Model:
@@ -216,6 +220,8 @@ def model_to_dict(model: Model) -> dict:
         out["restrictions"] = {k: {"quantity": r.quantity, "require": r.require} for k, r in model.restrictions.items()}
     if model.scenarios:
         out["scenarios"] = {k: scenario_to_dict(v) for k, v in model.scenarios.items()}
+    if model.concepts:
+        out["concepts"] = dict(model.concepts)
     return out
 
 

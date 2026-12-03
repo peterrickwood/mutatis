@@ -5,6 +5,7 @@ done when the model is compiled.
 Each check returns findings rather than raising, so that a tool can show every problem at once.
 """
 
+import re
 from dataclasses import dataclass
 
 from mutatis.spec.expr import Call, Compare, Expr, Index, Name, Over, ParseError, Range, Shift, parse_expression
@@ -41,6 +42,9 @@ def check(model: Model) -> list[Finding]:
     for name, restriction in model.restrictions.items():
         findings += _parses(f"restrictions.{name}.quantity", restriction.quantity)
         findings += _parses(f"restrictions.{name}.require", "_ " + restriction.require)
+    for name, text in model.concepts.items():
+        if not re.fullmatch(r"\w+\.\w+(\[[^\]]*\])?", text.strip()):   # a shock by its block and name, such as policy.e, is not an expression
+            findings += _parses(f"concepts.{name}", text)
     return findings
 
 

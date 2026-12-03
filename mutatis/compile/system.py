@@ -10,6 +10,7 @@ become observation expressions in terms of the current period: observe(now, para
 """
 
 import math
+import re
 from dataclasses import dataclass, field, fields
 
 import jax
@@ -104,6 +105,8 @@ class System:
     long_run: "LongRun | None" = None                                       # the long-run blocks, if any (decisions 65, 69)
     block_samples: dict = field(default_factory=dict)                        # block label -> its sample's spans, each (first, last), where it gives its own
     scenarios: dict = field(default_factory=dict)                            # name -> the specification's Scenario
+    concepts: dict = field(default_factory=dict)                             # shared name -> its expression in the current state (decision 96)
+    shock_concepts: dict = field(default_factory=dict)                       # shared name -> the label of the shock it names
 
     def parameter_shapes(self) -> dict:
         """Every parameter's shape, including those long-run blocks compute, as JAX shape structures."""
@@ -145,6 +148,10 @@ class System:
     def residual(self, lead, now, lag, shocks, outside, params):
         values = Values(lead, now, lag, shocks, outside, params)
         return jnp.concatenate([jnp.ravel(evaluate(e.expr, self.layout, values)) for e in self.equations])
+
+    def concept_value(self, name: str, state):
+        """A shared name's value in one period, from that period's state."""
+        return jnp.reshape(evaluate(self.concepts[name], self.layout, Values(None, state, None, None, None, {})), ())
 
     def observe(self, now, params):
         values = Values(None, now, None, None, None, params)
@@ -322,6 +329,25 @@ def compile_model(model: Model) -> System:
         error = None if link.error is None else parse_distribution(link.error, keys, ())
         observations.append(ObservationInfo(series, expr, error))
 
+    concepts, shock_names = {}, {}
+    carried = set(reducer.auxiliary)
+    for name, text in model.concepts.items():
+        if name in variable_axes or name in outside_axes or any(name == key.split(".", 1)[-1] for key in shocks):   # a shared name is read only
+            # where a variable or a shock goes, so those are the names it must not take (a parameter of the same name is no clash)
+            raise CompileError(f"concepts.{name}: the model already uses this name for a variable or a shock of its own")
+        if re.fullmatch(r"\w+\.\w+(\[[^\]]*\])?", text.strip()) or (re.fullmatch(r"\w+(\[[^\]]*\])?", text.strip()) and text.split("[")[0].strip() not in variable_axes):
+            shock_names[name] = re.sub(r"\s+", "", text).replace(",", ", ")   # a shock; which one is settled once the shocks are laid out
+            continue
+        scope = Scope({}, {}, set(variable_axes), set(), sets)
+        try:
+            concepts[name] = reducer.observation(expand_differences(resolve(unroll(parse_expression(text), sets), scope)))
+        except CompileError as error:
+            raise CompileError(f"concepts.{name}: {error} (a shared name is an expression in the model's variables and numbers, or one of its shocks)") from None
+        added = sorted(set(reducer.auxiliary) - carried)
+        if added:
+            raise CompileError(f"concepts.{name}: uses a lag the model's own equations do not carry ({', '.join(a.replace('@lag', ' lagged ') for a in added)} more than "
+                               "they do); a shared name never changes the model, so it can reach back only as far as the equations already do")
+
     for aux in reducer.auxiliary.values():
         if aux.base in variable_axes:
             variable_axes[aux.key] = variable_axes[aux.base]
@@ -341,12 +367,18 @@ def compile_model(model: Model) -> System:
     if derived_axes:
         long_run = LongRun(derived_slots, derived_labels, tuple(long_run_equations), tuple(long_run_start),
                                   {label: tuple(_labels(outputs, sets)) for label, outputs in derived_outputs.items()})
+    shock_concepts = {}
+    for name, label in shock_names.items():
+        matches = [full for full in shock_labels if full == label or full.split(".", 1)[-1] == label]
+        if len(matches) != 1:
+            raise CompileError(f"concepts.{name}: {label} matches {len(matches)} shocks of the model; it must match exactly one (give the block too, as in block.shock)")
+        shock_concepts[name] = matches[0]
     system = System(model.name, sets, layout, variable_labels, shock_labels, outside_labels, parameters, shocks, outside_info, tuple(equations),
                     {label: tuple(_labels(outputs, sets)) for label, outputs in block_outputs.items()}, tuple(observations), tuple(auxiliary_series),
                     initial, dict(reducer.auxiliary), any(_has_expectation(e.expr) for e in equations),
                     all(_degree(e.expr) <= 1 for e in equations) and all(_degree(o.expr) <= 1 for o in observations),
                     _presample(reducer.auxiliary), model_variables,
-                    tuple((name, r.quantity, r.require) for name, r in model.restrictions.items()), tuple(steady), long_run, block_samples, dict(model.scenarios))
+                    tuple((name, r.quantity, r.require) for name, r in model.restrictions.items()), tuple(steady), long_run, block_samples, dict(model.scenarios), concepts, shock_concepts)
     _count(system)
     return system
 

@@ -617,3 +617,12 @@ data:
   infl_h_obs:      {observes: "100 * infl_p[h]", error: "normal(0, 0.116)"}
   y_va_h_growth:   {observes: "100 * (y_va[h] - y_va[h](-1) + mu)", error: "normal(0, 0.399)"}
   inve_h_growth:   {observes: "100 * (inve[h] - inve[h](-1) + mu)", error: "normal(0, 1.402)"}
+
+# Shared names (decision 96): what the names every model answers to mean in this one, so that one scenario and one report
+# serve all of them. cash_rate is in per cent a year, output in per cent (100 times its logarithm), inflation in per cent a
+# quarter; policy_shock is the shock that moves the cash rate.
+concepts:
+  cash_rate:    "400 * r"
+  output:       "100 * gdp"
+  inflation:    "100 * infl"
+  policy_shock: monetary_policy.eps_r

@@ -188,9 +188,15 @@ class Model:
     data: dict[str, DataLink] = field(default_factory=dict)
     restrictions: dict[str, Restriction] = field(default_factory=dict)
     scenarios: dict[str, Scenario] = field(default_factory=dict)
+    concepts: dict[str, str] = field(default_factory=dict)   # shared names (decision 96): a name that means the same thing in every
+    #   model, given here as an expression in this model's variables (cash_rate: "400 * r") or as one of its shocks
+    #   (policy_shock: "monetary_policy.eps_r"). Scenarios and quantities may use the name wherever a variable or shock goes.
 
     def __post_init__(self):
         object.__setattr__(self, "sets", {name: tuple(elements) for name, elements in self.sets.items()})
+        for name in self.concepts:
+            if not re.fullmatch(r"[A-Za-z_]\w*", str(name)):
+                raise ValueError(f"a shared name is a plain name such as cash_rate, not {name!r}")
 
     # Looking things up by target -------------------------------------------------------------------------------------------
 

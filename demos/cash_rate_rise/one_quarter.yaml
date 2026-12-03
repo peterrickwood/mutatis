@@ -1,0 +1,9 @@
+# Experiment A (decision 96): the cash rate 1 percentage point above its baseline for one quarter, with the policy shock
+# adjusting; after that each model's own rule sets it. Written against shared names only, so it applies to any model whose
+# specification says what cash_rate and policy_shock mean in it.
+- add_scenario:
+    name: rise
+    scenario:
+      periods: 20
+      hold:
+        - {variable: cash_rate, adjusting: policy_shock, add: 1.0, periods: 1}

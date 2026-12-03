@@ -51,6 +51,13 @@ def diff(a: Model, b: Model) -> list[e.Edit]:
             if name in a.scenarios:
                 out.append(e.RemoveScenario(name))
             out.append(e.AddScenario(name, scenario))
+    for name in a.concepts.keys() - b.concepts.keys():
+        out.append(e.RemoveConcept(name))
+    for name, expression in b.concepts.items():
+        if a.concepts.get(name) != expression:
+            if name in a.concepts:
+                out.append(e.RemoveConcept(name))
+            out.append(e.AddConcept(name, expression))
     return out
 
 

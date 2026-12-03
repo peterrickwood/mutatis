@@ -39,3 +39,12 @@ data:
 restrictions:
   # The sign normalisation: the policy equation's own coefficient on the cash rate is non-negative (a11 >= 0 in the paper).
   normalisation: {quantity: "shock_equation(eps[policy], y[cash_rate])", require: ">= 0"}
+
+# Shared names (decision 96): what the names every model answers to mean in this one, so that one scenario and one report
+# serve all of them. cash_rate is in per cent a year, output in per cent (100 times its logarithm), inflation in per cent a
+# quarter; policy_shock is the shock that moves the cash rate.
+concepts:
+  cash_rate:    "y[cash_rate]"
+  output:       "y[gdp]"
+  inflation:    "y[cpi] - y[cpi](-1)"
+  policy_shock: "eps[policy]"

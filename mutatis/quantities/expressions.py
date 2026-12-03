@@ -9,15 +9,21 @@ The same expressions serve restrictions ("this must be at least zero"), reports 
     scenario(cash_rate_rise, y[gdp])                a variable's path in a scenario of the specification, period by period
     baseline(cash_rate_rise, y[gdp])                and its path on that scenario's baseline (so that a response is their
                                                     difference, or 100 * (scenario(..) / baseline(..) - 1) in per cent)
+    sum_last(x, 4)                                  along a path, each period's value plus the three before it; periods before
+                                                    the path count as zero, so it is for differences from a baseline (the
+                                                    change in inflation over the year from the change in quarterly inflation)
     data(proxy)                                     a data series, over the periods the model explains
     correlation(a, b)                               the correlation of two series, over periods where both are present
     abs, max, min, + - * /, and max(j in shocks except policy: ...)
 
 Variables are named as in the model (y[gdp]); shocks by their name without the block (eps[policy]), which must be unique.
+In `scenario` and `baseline` a variable may also be one of the specification's shared names (`concepts:`), and wherever a
+shock goes a shared name for a shock may stand, so that one report serves models that name things differently.
 """
 
 from dataclasses import dataclass, field
 
+import jax
 import jax.numpy as jnp
 
 from mutatis import _jax_config  # noqa: F401
@@ -130,7 +136,15 @@ def _evaluate(expr: Expr, ctx: Context):
                 raise QuantityError(f"the specification has no scenario {name!r}")
             if name not in ctx.scenario_paths:
                 ctx.scenario_paths[name] = scenario_paths(system, ctx.solved, system.scenarios[name], ctx.data)
-            return ctx.scenario_paths[name][which == "scenario"][:, variable_index(system, variable)]
+            from mutatis.quantities.scenario import reader
+
+            return jax.vmap(reader(system, variable))(ctx.scenario_paths[name][which == "scenario"])
+        case Call(func="sum_last", args=(inner, Num(value=count))) if int(count) == count and count >= 1:
+            path = _evaluate(inner, ctx)
+            if path.ndim != 1:
+                raise QuantityError("sum_last takes a path: one value per period")
+            padded = jnp.concatenate([jnp.zeros(int(count) - 1), path])
+            return sum(padded[j:j + path.shape[0]] for j in range(int(count)))
         case Call(func="data", args=(Name(id=series),)):
             if series not in ctx.series:
                 raise QuantityError(f"no data series {series!r}")

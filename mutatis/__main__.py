@@ -1,7 +1,9 @@
-"""The one generic command: python -m mutatis {simulate, run, compare, inspect}.
+"""The one generic command: python -m mutatis {simulate, run, report, compare, inspect}.
 
     python -m mutatis simulate MODEL.yaml --params PARAMS.yaml --periods 200 --out data.csv
     python -m mutatis run MODEL.yaml --data data.csv [--edits EDITS.yaml] [--store results] [--seed 0] [--particles 2000]
+    python -m mutatis report results/KEY --report REPORT.yaml [--edits SCENARIO.yaml] [--model MODEL.yaml] [--out report.json]
+                                                         quantities from a stored run's draws, with scenarios and shared names added
     python -m mutatis compare results/KEY_A results/KEY_B
     python -m mutatis inspect results [--port 8765]      a read-only web page over a results store
 
@@ -40,6 +42,13 @@ def main(argv=None) -> int:
     est.add_argument("--route", default="auto", choices=["auto", "read_off", "kalman", "sample", "by_block"])
     est.add_argument("--method", default="auto", choices=METHODS)
     est.add_argument("--max-seconds", type=float, help="the general sampler's (mcmc) time limit for the whole run")
+    rep = commands.add_parser("report", help="compute quantities from a stored run's draws, with scenarios and shared names added; nothing is estimated again")
+    rep.add_argument("result", help="one run's folder in a results store")
+    rep.add_argument("--report", required=True, help="YAML list of quantities to summarise")
+    rep.add_argument("--edits", action="append", default=[], help="YAML list of edits that add scenarios or shared names; may be given more than once")
+    rep.add_argument("--model", help="the specification as it is now, if shared names or scenarios were added to it since the run")
+    rep.add_argument("--out", help="write the summaries to this JSON file")
+    rep.add_argument("--seed", type=int, default=0)
     cmp_ = commands.add_parser("compare", help="compare two stored results")
     cmp_.add_argument("first")
     cmp_.add_argument("second")
@@ -63,6 +72,19 @@ def main(argv=None) -> int:
 
     if args.command == "compare":
         print(runs.compare(runs.load_result(args.first), runs.load_result(args.second)))
+        return 0
+    if args.command == "report":
+        import json
+
+        from mutatis.spec.edits import load_edit_file
+
+        edits = [e for path in args.edits for e in load_edit_file(path)]
+        summaries = runs.report_on(runs.load_result(args.result), tuple(yaml.safe_load(Path(args.report).read_text())), edits,
+                                   load_model(Path(args.model).read_text()) if args.model else None, args.seed)
+        for quantity, stats in summaries.items():
+            print(f"  {quantity}: mean {', '.join(f'{v:.3f}' for v in stats['mean'][:8])} ...")
+        if args.out:
+            Path(args.out).write_text(json.dumps(summaries, indent=2))
         return 0
     model = load_model(Path(args.model).read_text())
     if args.command == "simulate":

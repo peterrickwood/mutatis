@@ -1276,3 +1276,43 @@ taken one at a time (`tests/infer/test_at_data.py`). Alternatives: one span with
 information; spans are how such samples are usually stated, and a long gap is one entry, not many); a dummy variable for each
 quarter left out (gives the same coefficients, but adds parameters the published equation does not have and changes its
 degrees of freedom).
+
+**96. The flagship: shared names, two experiments, attribution within a family; its criterion (agreed by Peter 2026-12-03,
+before anything was run; the `concepts:` section "for now").** Stage 7 answers "what does a rise in the cash rate do to
+output and inflation?" in the SVAR, the DSGE and MARTIN. (a) Shared names: a `concepts:` section in a specification gives a
+name to an expression in that model's variables, or to one of its shocks, so that one scenario and one report serve every
+model (the three measure the cash rate, output and inflation differently: a percentage or a quarterly decimal; a level, a log
+level or a log deviation; a price index or a quarterly rate). This changes the specification, so it was put to discussion
+first (rule 5). (b) Two experiments. A, the benchmark's: the cash rate 1 point up for one quarter, then each model's own
+rule. B: the same path for the whole horizon. In the benchmark's own data the cash rate still in place by the fourth quarter
+is -0.05 in MARTIN, 0.47 in the DSGE and 0.97 in the VAR, so under A a difference in the GDP response mixes how the economy
+reacts with how the rule moves the rate afterwards (the article says so); B removes the second. (c) Attribution, which needs
+a list of edits from one version to the other with a working model at each step, is done within a family. Between families
+there is no such list, so the answers are shown side by side and one assumption at a time is made the same where that is
+possible (the rule, by B; expectations, by one edit to the DSGE). (d) Held paths are surprises in a forward-looking model;
+a path known in advance is a different assumption and a new solve, not built. (e) The SVAR's scenario paths are under its
+conventional prior. The criterion is in PLAN.md, stage 7. Alternatives: a common path held for four quarters and then each
+model's rule (like for like only for the first year); a statement of the form "x per cent of the gap between two families is
+due to assumption y" (not available: no path of edits between families).
+
+**97. How shared names work, and reporting on a stored run (2026-12-03; how decision 96 (a) was built).** A specification's
+`concepts:` section maps a name to an expression in the model's variables and numbers (`cash_rate: "400 * r"`,
+`output: "100 * log(Y)"`, `inflation: "y[cpi] - y[cpi](-1)"`) or to one of its shocks (`policy_shock: cash_rate.e`). Rules:
+(a) Adding a shared name never changes the model that is estimated. It is compiled as an observation is, a function of one
+period's state, and may reach back only as far as the model's own equations already carry a variable; a deeper lag would add
+to the state, so it is refused. No parameters: a shared name is not estimated. (b) It may not take the name of a variable or
+a shock of the model, since it is read where those go; a parameter of the same name is no clash (the housing DSGE has a
+parameter called cash_rate). (c) Where it can be used: as the variable in the quantities `scenario` and `baseline`; as a
+scenario's held variable (the hold is then on the expression's value, found by the same search on the adjusting shock) and
+as its adjusting shock; and wherever a quantity takes a shock. Not yet as the variable of `response` and the other
+quantities. (d) Edits `add_concept` and `remove_concept`; the difference between two specifications includes them. A new
+quantity, `sum_last(x, n)`, adds each period's value to the n - 1 before it along a path, counting periods before the path
+as zero: with it the gap in inflation over the year is the same expression in a model that has a price level and in one that
+has only quarterly inflation. Reporting on a stored run (`mutatis report`, `mutatis.versions.run.report_on`): quantities from
+a stored run's own draws under edits that add scenarios or shared names, with nothing estimated again; any other difference
+from the stored specification is refused, since the draws would not be that model's. Why: scenarios and shared names are
+the only parts of a specification that cannot change a posterior, and the larger models take hours to estimate. Checked
+(`tests/test_concepts.py`): one scenario and one report on a VAR and on a forward-looking toy, against formulas; a shared
+name held in a model that is not linear; the lag rule; and a report on a stored run equal to a fresh run of the edited model.
+Alternatives: renaming each model's variables to common names (changes every published specification, and units would still
+differ); a table of names outside the specifications (a second place that must be kept in step with each model).

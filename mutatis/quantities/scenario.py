@@ -33,6 +33,7 @@ class ScenarioError(ValueError):
 
 def shock_position(system: System, label: str) -> int:
     """A shock by its full label (`block.name`, with any element in brackets) or, if that is unique, without the block."""
+    label = system.shock_concepts.get(label, label)   # a shared name for a shock stands for that shock
     matches = [i for i, full in enumerate(system.shock_labels) if full == label or full.split(".", 1)[-1] == label]
     if len(matches) != 1:
         raise ScenarioError(f"{label} matches {len(matches)} shocks of the model; it must match exactly one")
@@ -61,26 +62,29 @@ def start_of(system: System, scenario: Scenario, data: Arranged | None):
     return jnp.asarray(state), jnp.asarray(outside)
 
 
-def _miss(adjustment, args):
-    """How far the held variables are from their targets after a step with the adjusting shocks at `adjustment`, each measured
-    against the size of its target: a variable in the hundreds of thousands can be put on its path only to rounding error of
-    that size, which a fixed number of decimals would never accept."""
-    solved, state, outside, target, zero, shocks, variables = args
-    return (solved.step(state, zero.at[shocks].set(adjustment), outside)[variables] - target) / (1.0 + jnp.abs(target))
+def reader(system: System, expr):
+    """How to read a variable, or a shared name, from one period's state: a function of the state."""
+    from mutatis.quantities.expressions import variable_index  # imported here: that module evaluates scenarios
+    from mutatis.spec.expr import Name
+
+    if isinstance(expr, Name) and expr.id in system.concepts:
+        return lambda state, name=expr.id: system.concept_value(name, state)
+    if isinstance(expr, Name) and expr.id in system.shock_concepts:
+        raise ScenarioError(f"{expr.id} is a shared name for a shock, where a variable is needed")
+    position = variable_index(system, expr)
+    return lambda state: state[position]
 
 
 def scenario_paths(system: System, solved: SolvedModel, scenario: Scenario, data: Arranged | None = None):
     """(baseline, scenario): the state in each of the scenario's periods, each (periods, variables). Not a number from the first
     period in which the model cannot be stepped, or no values of the adjusting shocks put the held variables on their paths."""
-    from mutatis.quantities.expressions import variable_index  # imported here: that module evaluates scenarios
-
     from mutatis.spec.expr import parse_expression
 
     k = len(system.shock_labels)
     state, outside = start_of(system, scenario, data)
     step = lambda s, inputs: solved.step(s, inputs[0], inputs[1])
     baseline = simulate(step, state, (jnp.zeros((scenario.periods, k)), outside))
-    holds = [(variable_index(system, parse_expression(h.variable)), shock_position(system, h.adjusting), h.add, h.scale, h.periods or scenario.periods)
+    holds = [(reader(system, parse_expression(h.variable)), shock_position(system, h.adjusting), h.add, h.scale, h.periods or scenario.periods)
              for h in scenario.hold]
     ends = sorted({length for *_, length in holds} | {scenario.periods})
     pieces, begin = [], 0
@@ -89,12 +93,20 @@ def scenario_paths(system: System, solved: SolvedModel, scenario: Scenario, data
         if not active:
             piece = simulate(step, state, (jnp.zeros((end - begin, k)), outside[begin:end]))
         else:
-            variables, shocks = np.array([h[0] for h in active]), np.array([h[1] for h in active])
-            targets = baseline[begin:end][:, variables] * jnp.array([h[3] for h in active]) + jnp.array([h[2] for h in active])
+            shocks = np.array([h[1] for h in active])
+            read = lambda s, readers=tuple(h[0] for h in active): jnp.stack([r(s) for r in readers])   # the held values in one period's state
+            targets = jax.vmap(read)(baseline[begin:end]) * jnp.array([h[3] for h in active]) + jnp.array([h[2] for h in active])
 
-            def held(s, inputs, variables=variables, shocks=shocks):
+            def miss(adjustment, args, shocks=shocks, read=read):
+                """How far the held values are from their targets after a step with the adjusting shocks at `adjustment`, each
+                measured against the size of its target: a variable in the hundreds of thousands can be put on its path only to
+                rounding error of that size, which a fixed number of decimals would never accept."""
+                s, z, target = args
+                return (read(solved.step(s, jnp.zeros(k).at[shocks].set(adjustment), z)) - target) / (1.0 + jnp.abs(target))
+
+            def held(s, inputs, shocks=shocks, miss=miss):
                 z, target = inputs
-                adjustment, found = find_root(_miss, jnp.zeros(len(shocks)), (solved, s, z, target, jnp.zeros(k), shocks, variables))
+                adjustment, found = find_root(miss, jnp.zeros(len(shocks)), (s, z, target))
                 after = solved.step(s, jnp.zeros(k).at[shocks].set(adjustment), z)
                 return jnp.where(found == Status.OK, after, jnp.nan)
 

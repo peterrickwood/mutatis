@@ -1834,3 +1834,12 @@ scenarios:
       - {variable: RSTAR, adjusting: neutral_rate.e, periods: 40}
       - {variable: GC, adjusting: public_consumption.e, periods: 40}
       - {variable: GI, adjusting: public_investment.e, periods: 40}
+
+# Shared names (decision 96): what the names every model answers to mean in this one, so that one scenario and one report
+# serve all of them. cash_rate is in per cent a year, output in per cent (100 times its logarithm), inflation in per cent a
+# quarter; policy_shock is the shock that moves the cash rate.
+concepts:
+  cash_rate:    "NCR"
+  output:       "100 * log(Y)"
+  inflation:    "100 * (log(PTM) - log(PTM(-1)))"
+  policy_shock: cash_rate.e

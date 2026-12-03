@@ -492,6 +492,31 @@ class RemoveScenario(Edit):
         return replace(model, scenarios={k: v for k, v in model.scenarios.items() if k != self.name})
 
 
+@dataclass(frozen=True)
+class AddConcept(Edit):
+    """A shared name: what `name` means in this model, as an expression in its variables or as one of its shocks."""
+
+    op: ClassVar[str] = "add_concept"
+    name: str
+    expression: str
+
+    def apply(self, model):
+        if self.name in model.concepts:
+            raise EditError(f"add_concept: {self.name!r} already exists")
+        return replace(model, concepts={**model.concepts, self.name: self.expression})
+
+
+@dataclass(frozen=True)
+class RemoveConcept(Edit):
+    op: ClassVar[str] = "remove_concept"
+    name: str
+
+    def apply(self, model):
+        if self.name not in model.concepts:
+            raise EditError(f"remove_concept: no shared name {self.name!r}")
+        return replace(model, concepts={k: v for k, v in model.concepts.items() if k != self.name})
+
+
 # Helpers --------------------------------------------------------------------------------------------------------------------
 
 def _block(model: Model, name: str) -> Block:

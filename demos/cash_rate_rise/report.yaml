@@ -1,0 +1,5 @@
+# What is reported for a scenario named rise, in any model: the gap to baseline of the cash rate (percentage points), of output
+# (per cent) and of inflation over the year (percentage points; the sum of the last four quarters' gaps in quarterly inflation).
+- "scenario(rise, cash_rate) - baseline(rise, cash_rate)"
+- "scenario(rise, output) - baseline(rise, output)"
+- "sum_last(scenario(rise, inflation) - baseline(rise, inflation), 4)"

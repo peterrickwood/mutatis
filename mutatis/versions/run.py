@@ -14,7 +14,7 @@ seed. Its folder holds:
 import hashlib
 import inspect
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import jax
@@ -27,7 +27,7 @@ from mutatis.infer.intervals import bootstrap_standard_errors, robust_credible_i
 from mutatis.infer.posterior import Posterior
 from mutatis.measure.data import Dataset
 from mutatis.spec.diff import diff
-from mutatis.spec.edits import Edit, apply_edits
+from mutatis.spec.edits import Edit, apply_edits, edit_from_dict
 from mutatis.spec.model import Model
 from mutatis.spec.yaml_io import dump_model, load_model, model_to_dict
 from mutatis.versions.pipeline import prepare
@@ -263,6 +263,26 @@ def load_posterior(result: Result) -> Posterior:
 def problem_of(result: Result, dataset: Dataset):
     """The posterior problem a run was estimated on: its specification, its data, and the route and start it used."""
     return prepare(result.model, dataset, route=result.run["route"], start=result.run["settings"].get("start", "auto"))
+
+
+def report_on(result: Result, report: tuple[str, ...], edits: list[Edit] | tuple[Edit, ...] = (), model: Model | None = None, seed: int = 0) -> dict:
+    """Quantities from a stored run's own draws, with scenarios and shared names added and nothing estimated again: each
+    quantity's summary, as `summarise` gives it. `edits` are applied to the stored specification, or to `model` if given (the
+    specification as it is now, with the run's own edits applied first). Either way the result must be the stored
+    specification apart from its scenarios and shared names, since those are the only parts that cannot change a posterior;
+    anything else is refused, and needs a run."""
+    stored = result.model
+    base = stored if model is None else apply_edits(model, [edit_from_dict(d) for d in result.run["edits"]])
+    edited = apply_edits(base, edits)
+    if replace(edited, scenarios={}, concepts={}) != replace(stored, scenarios={}, concepts={}):
+        changed = sorted({edit.op for edit in diff(replace(stored, scenarios={}, concepts={}), replace(edited, scenarios={}, concepts={}))})
+        raise ValueError(f"the specification differs from the one this run estimated in more than scenarios and shared names ({', '.join(changed)}): "
+                         "its draws are not this model's, so it has to be run")
+    dataset = load_data(result)
+    if dataset is None:
+        raise ValueError(f"{result.folder} was stored before runs kept their data, so quantities cannot be computed from it")
+    problem = prepare(edited, dataset, route=result.run["route"], start=result.run["settings"].get("start", "auto"))
+    return _summarise_quantities(problem, load_posterior(result), jax.random.split(jax.random.key(seed))[1], tuple(report))
 
 
 def compare(a: Result, b: Result) -> str:

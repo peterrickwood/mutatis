@@ -504,3 +504,12 @@ data:   # A46 to A61, and public demand (in Appendix B's list of series, not in 
   y_star_growth:   {observes: "100 * (y_star - y_star(-1) + mu)", error: "normal(0, 0.168)"}
   infl_star_obs:   {observes: "100 * infl_star", error: "normal(0, 0.138)"}
   r_star_obs:      {observes: "400 * r_star"}
+
+# Shared names (decision 96): what the names every model answers to mean in this one, so that one scenario and one report
+# serve all of them. cash_rate is in per cent a year, output in per cent (100 times its logarithm), inflation in per cent a
+# quarter; policy_shock is the shock that moves the cash rate.
+concepts:
+  cash_rate:    "400 * r"
+  output:       "100 * gdp"
+  inflation:    "100 * infl"
+  policy_shock: monetary_policy.eps_r
