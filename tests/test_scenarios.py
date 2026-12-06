@@ -154,3 +154,60 @@ def test_a_variable_in_large_levels_is_held_to_the_precision_of_its_own_size():
     assert np.all(np.isfinite(held))
     np.testing.assert_allclose(held[:6, labels.index("S")], 1.01 * baseline[:6, labels.index("S")], rtol=1e-12)
     np.testing.assert_allclose(held[:6, labels.index("X")], 1.01 * S[4:10] - K[4:10], rtol=1e-11)   # what the identity S = K + X then requires
+
+
+def test_a_path_that_changes_over_time_and_a_path_taken_from_another_scenario():
+    """Decision 98, on the VAR y = c + B y(-1) + u, in which y[b] feeds y[a] and not the reverse. `up_then_back` holds y[b] one
+    above baseline for two quarters and at baseline for three more. `alone` holds y[b] one above for one quarter and lets go.
+    `same_path` keeps y[b] where it is in `alone` for all eight quarters while y[a] is held at baseline: y[b]'s gap is the
+    same, with its effect on y[a] shut off."""
+    scenarios = {"up_then_back": Scenario(8, hold=(Hold("y[b]", "u[b]", add=(1.0, 1.0, 0.0, 0.0, 0.0)),)),
+                 "alone": Scenario(8, hold=(Hold("y[b]", "u[b]", add=1.0, periods=1),)),
+                 "same_path": Scenario(8, hold=(Hold("y[b]", "u[b]", as_in="alone"), Hold("y[a]", "u[a]")))}
+    assert scenarios["up_then_back"].hold[0].periods == 5
+    ctx, params = _context("two_variable", scenarios)
+    B = np.asarray(params["dynamics.B"])
+    gap = lambda name: np.stack([np.asarray(evaluate_quantity(f"scenario({name}, y[{v}]) - baseline({name}, y[{v}])", ctx)) for v in "ab"], axis=1)
+    expected, d = [], np.zeros(2)
+    for held in [1.0, 1.0, 0.0, 0.0, 0.0, None, None, None]:
+        d = B @ d
+        if held is not None:
+            d[1] = held
+        expected.append(d.copy())
+    np.testing.assert_allclose(gap("up_then_back"), expected, atol=1e-12)
+    assert abs(expected[2][0]) > 0.1 and expected[2][1] == 0.0                     # y[b] is back at baseline while y[a] still carries its effect
+    np.testing.assert_allclose(gap("same_path")[:, 1], gap("alone")[:, 1], atol=1e-12)
+    np.testing.assert_allclose(gap("same_path")[:, 0], 0.0, atol=1e-12)
+    assert np.abs(gap("alone")[:, 0]).max() > 0.05 and gap("alone")[3, 1] > 0.01   # in `alone` y[a] does move, and y[b] decays by itself
+    for wrong, message in (({"a": Scenario(8, hold=(Hold("y[a]", "u[a]", as_in="nowhere"),))}, "does not have"),
+                           ({"a": Scenario(8, hold=(Hold("y[a]", "u[a]", as_in="b"),)), "b": Scenario(8, hold=(Hold("y[a]", "u[a]", as_in="a"),))}, "follows this one"),
+                           ({"a": Scenario(8, hold=(Hold("y[a]", "u[a]", as_in="b"),)), "b": Scenario(4, hold=(Hold("y[a]", "u[a]", add=1.0),))}, "last at least")):
+        ctx, _ = _context("two_variable", wrong)
+        with pytest.raises((ScenarioError, QuantityError), match=message):
+            evaluate_quantity("scenario(a, y[a])", ctx)
+    with pytest.raises(ValueError, match="path of additions has 2 values"):
+        Hold("y[a]", "u[a]", add=(1.0, 0.0), periods=3)
+    with pytest.raises(ValueError, match="takes no `add`"):
+        Hold("y[a]", "u[a]", add=1.0, as_in="alone")
+    text = dump_model(replace(toy("two_variable"), scenarios=scenarios))
+    assert load_model(text).scenarios == scenarios and "as_in: alone" in text
+
+
+def test_with_no_start_a_model_that_is_not_linear_begins_as_late_as_the_data_allow():
+    """Decision 98. Spending in logs cannot begin from zero. With 80 quarters of data from 1999Q1 and a scenario of 6, the last
+    quarter with the state before it and income and G for six quarters is 2017Q3; with G missing in the last two quarters it is
+    2017Q1. The paths are those of the same scenario with that start written out."""
+    from mutatis.quantities.scenario import latest_start
+
+    dataset, params, _, _ = _growth_data(n=80)
+    undated = SCENARIO.replace("    start: 2012Q1\n", "")
+    for missing, expected in ((0, "2017Q3"), (2, "2017Q1")):
+        if missing:
+            dataset.series["G"][-missing:] = np.nan
+        problem = prepare(load_model(GROWTH + undated), dataset, route="by_block")
+        assert latest_start(problem.system, 6, problem.data)[0] == expected
+        dated = prepare(load_model(GROWTH + SCENARIO.replace("2012Q1", expected)), dataset, route="by_block")
+        for which in ("scenario", "baseline"):
+            ours = evaluate_quantity(f"{which}(spending_up, C)", problem.context({**problem.layout.fixed, **params}))
+            np.testing.assert_allclose(ours, evaluate_quantity(f"{which}(spending_up, C)", dated.context({**dated.layout.fixed, **params})), rtol=1e-12)
+            assert np.all(np.isfinite(ours))

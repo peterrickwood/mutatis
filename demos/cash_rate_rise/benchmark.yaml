@@ -1,0 +1,10 @@
+# The published benchmark the flagship's answers are shown beside (decision 96): the graph data of Mulqueeney, Ballantyne and
+# Hambur (2025), "Monetary Policy Transmission through the Lens of the RBA's Models", RBA Bulletin, April 2025. Its Graphs 1 to
+# 3 give the responses of GDP and year-ended inflation to a 100 basis point rise in the cash rate, and each model's cash-rate
+# path, for MARTIN, the bank's DSGE model ("DINGO"), a VAR (Beckers 2020) and an outside model; its Graph 6 splits the GDP
+# response in MARTIN and in the DSGE into the exchange rate's part and the rest. Its MARTIN and its DSGE are later versions
+# than the public ones here, so these are numbers to stand beside, not to match. Nothing from the file is stored.
+source:
+  url: https://www.rba.gov.au/publications/bulletin/2025/apr/xlsx/bulletin-2025-04--02.xlsx
+  sha256: "04541488e1f758266bb2dab0c372cdff5df2894a03f04182949ccaaa32c88329"
+  sheet: Monetary Policy Transmission

@@ -135,7 +135,7 @@ def _evaluate(expr: Expr, ctx: Context):
             if name not in system.scenarios:
                 raise QuantityError(f"the specification has no scenario {name!r}")
             if name not in ctx.scenario_paths:
-                ctx.scenario_paths[name] = scenario_paths(system, ctx.solved, system.scenarios[name], ctx.data)
+                ctx.scenario_paths[name] = scenario_paths(system, ctx.solved, system.scenarios[name], ctx.data, ctx.scenario_paths)
             from mutatis.quantities.scenario import reader
 
             return jax.vmap(reader(system, variable))(ctx.scenario_paths[name][which == "scenario"])

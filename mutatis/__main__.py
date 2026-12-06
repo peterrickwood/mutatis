@@ -1,9 +1,11 @@
-"""The one generic command: python -m mutatis {simulate, run, report, compare, inspect}.
+"""The one generic command: python -m mutatis {simulate, run, report, attribute, compare, inspect}.
 
     python -m mutatis simulate MODEL.yaml --params PARAMS.yaml --periods 200 --out data.csv
     python -m mutatis run MODEL.yaml --data data.csv [--edits EDITS.yaml] [--store results] [--seed 0] [--particles 2000]
     python -m mutatis report results/KEY --report REPORT.yaml [--edits SCENARIO.yaml] [--model MODEL.yaml] [--out report.json]
                                                          quantities from a stored run's draws, with scenarios and shared names added
+    python -m mutatis attribute MODEL.yaml --data data.csv [--edits START.yaml] --step STEP.yaml [--step ...] --report REPORT.yaml
+                                                         what each step along a path of edits does to the reported quantities
     python -m mutatis compare results/KEY_A results/KEY_B
     python -m mutatis inspect results [--port 8765]      a read-only web page over a results store
 
@@ -31,17 +33,22 @@ def main(argv=None) -> int:
     sim.add_argument("--seed", type=int, default=0)
     sim.add_argument("--out", required=True)
     est = commands.add_parser("run", help="estimate a model on data and store the result")
-    est.add_argument("model")
-    est.add_argument("--data", required=True, help="a CSV file, or a YAML data manifest")
-    est.add_argument("--edits", action="append", default=[], help="YAML list of edits to apply first; may be given more than once")
-    est.add_argument("--report", help="YAML list of quantities to summarise")
-    est.add_argument("--store", default="results")
-    est.add_argument("--seed", type=int, default=0)
-    est.add_argument("--particles", type=int, help="SMC particles")
-    est.add_argument("--draws", type=int, help="draws from the exact formula")
-    est.add_argument("--route", default="auto", choices=["auto", "read_off", "kalman", "sample", "by_block"])
-    est.add_argument("--method", default="auto", choices=METHODS)
-    est.add_argument("--max-seconds", type=float, help="the general sampler's (mcmc) time limit for the whole run")
+    att = commands.add_parser("attribute", help="what each step along a path of edits does to reported quantities: every version estimated (or taken from the "
+                                                "store), each step's movement the change from the version before")
+    for estimating in (est, att):
+        estimating.add_argument("model")
+        estimating.add_argument("--data", required=True, help="a CSV file, or a YAML data manifest")
+        estimating.add_argument("--edits", action="append", default=[], help="YAML list of edits to apply first; may be given more than once")
+        estimating.add_argument("--report", required=estimating is att, help="YAML list of quantities to summarise")
+        estimating.add_argument("--store", default="results")
+        estimating.add_argument("--seed", type=int, default=0)
+        estimating.add_argument("--particles", type=int, help="SMC particles")
+        estimating.add_argument("--draws", type=int, help="draws from the exact formula")
+        estimating.add_argument("--route", default="auto", choices=["auto", "read_off", "kalman", "sample", "by_block"])
+        estimating.add_argument("--method", default="auto", choices=METHODS)
+        estimating.add_argument("--max-seconds", type=float, help="the general sampler's (mcmc) time limit for the whole run")
+    att.add_argument("--step", action="append", required=True, help="YAML list of edits applied together as one step, named after the file; give one for each step, in order")
+    att.add_argument("--out", help="write every version's summaries and every step's movements to this JSON file")
     rep = commands.add_parser("report", help="compute quantities from a stored run's draws, with scenarios and shared names added; nothing is estimated again")
     rep.add_argument("result", help="one run's folder in a results store")
     rep.add_argument("--report", required=True, help="YAML list of quantities to summarise")
@@ -82,7 +89,8 @@ def main(argv=None) -> int:
         summaries = runs.report_on(runs.load_result(args.result), tuple(yaml.safe_load(Path(args.report).read_text())), edits,
                                    load_model(Path(args.model).read_text()) if args.model else None, args.seed)
         for quantity, stats in summaries.items():
-            print(f"  {quantity}: mean {', '.join(f'{v:.3f}' for v in stats['mean'][:8])} ...")
+            print(f"  {quantity}: median {', '.join(f'{v:.3f}' for v in stats['median'][:8])} ..."
+                  + (f"  ({stats['draws_without_a_value']} of {stats['draws'] + stats['draws_without_a_value']} draws have no value)" if stats["draws_without_a_value"] else ""))
         if args.out:
             Path(args.out).write_text(json.dumps(summaries, indent=2))
         return 0
@@ -121,6 +129,21 @@ def main(argv=None) -> int:
     report = tuple(yaml.safe_load(Path(args.report).read_text())) if args.report else ()
     dataset = load_manifest(args.data) if args.data.endswith((".yaml", ".yml")) else Dataset.read_csv(args.data)
     options = {k: v for k, v in {"n_particles": args.particles, "n_draws": args.draws, "max_seconds": args.max_seconds}.items() if v is not None}
+    if args.command == "attribute":
+        import json
+
+        steps = [(Path(path).stem, load_edit_file(path)) for path in args.step]
+        found = runs.attribute(model, dataset, steps, report, store=args.store, start=edits, seed=args.seed, route=args.route, method=args.method, **options)
+        row = lambda values: ", ".join(f"{v:7.3f}" for v in values[:8]) + (" ..." if len(values) > 8 else "")
+        for quantity in report:
+            print(f"{quantity}  (medians; then what each step moves them by)")
+            for version, step in zip(found["versions"], [None] + found["steps"]):
+                print(f"  {version['name']:<24} {row(version['quantities'][quantity]['median'])}   [{version['result']}{'' if version['estimated'] else ', the same draws'}]")
+                if step is not None:
+                    print(f"  {'  moved by':<24} {row(step['movement'][quantity]['median'])}")
+        if args.out:
+            Path(args.out).write_text(json.dumps(found, indent=2))
+        return 0
     result = runs.run(model, dataset, store=args.store, edits=edits, seed=args.seed, route=args.route, method=args.method, report=report, **options)
     print(f"stored in {result.folder}  ({result.run['method']}, {result.run['route']})")
     if result.summary.get("converged") is False:

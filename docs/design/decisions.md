@@ -1316,3 +1316,71 @@ the only parts of a specification that cannot change a posterior, and the larger
 name held in a model that is not linear; the lag rule; and a report on a stored run equal to a fresh run of the edited model.
 Alternatives: renaming each model's variables to common names (changes every published specification, and units would still
 differ); a table of names outside the specifications (a second place that must be kept in step with each model).
+
+**98. Scenarios: a path that changes over time, a path taken from another scenario, and where an undated scenario begins;
+summaries carry the median and count draws without a value (2026-12-03; the first two and the median agreed by Peter, the
+start left to my recommendation).** (a) A hold's `add` is one number or one number for each period held, so a variable can be
+1 above baseline for four quarters and then at baseline: experiment B of decision 96 needs it. (b) A hold may say
+`as_in: other`, and the variable then keeps the path it takes in that other scenario of the specification, which must start
+when this one does and last as long. The benchmark's exchange-rate exercise is this: the cash rate on the path it took in
+the first exercise, the exchange rate at baseline. (c) A scenario with no start begins from zero when the model's steps are
+straight lines or it is solved around a resting point, as before; in a model stepped by solving its own equations, where
+zero means nothing, it begins as late as the data allow: the last quarter with every variable's value before it and the
+outside variables' values for the scenario's length. One undated scenario file can then serve every model. Alternatives for
+(c): a start date in each specification (a second thing to keep in step with the data); a date in the shared file (the
+linear models' hidden states cannot be read from the data at a date). (d) Every reported quantity's summary now has its
+median, and the number of draws in which it has no value, which are left out of the statistics. Why: scaled to a 1 point
+rise in the cash rate, the SVAR's response is enormous in draws where the policy shock barely moves the cash rate (values
+near 900 in single draws under experiment A), so its mean is not usable while its median is stable; and under experiment B
+about 4 per cent of its draws give no path at all (holding the cash rate on a path with a shock that hardly moves it takes
+shocks that drive the other variables into the millions, until the search for them fails). Evidence: in 600 draws the
+policy shock's impact on the cash rate had a median of 0.21 over all draws and 0.03 over the 35 without a path. (e) A report
+on a stored run with the specification given drops the scenarios and shared names the run itself added, so the run can be
+asked about another scenario of the same name. Checked: `tests/test_scenarios.py` (a changing path and a followed path on
+the VAR against formulas, with what is refused; the undated start against the same scenario dated), `tests/test_versions.py`
+(draws without a value), `tests/test_concepts.py` (the median; a run asked about another scenario).
+
+**99. MARTIN: wide priors on three long-run coefficients, and no experiment B (2026-12-04; both decided by Peter, the
+priors' values my choice).** (a) In the equations for services export prices (114) and other export prices (115) the
+long-run coefficients (`beta1`, `beta2`; `beta1`) now have priors normal(0, 1), normal(0, 1) and normal(0.5, 1) in place of
+flat ones. Why: those coefficients enter only multiplied by the speed of adjustment `gamma`, so where `gamma` is zero the
+data say nothing about them, and under a flat prior that region holds unbounded probability. The peak method found it as a
+second peak, and since a peak's share of the draws is its height times its width, it took every draw of equation (114) and
+95 of 200 of equation (115): `gamma` within a few millionths of zero and long-run coefficients up to tens of millions. The
+model could not be stepped at 162 of the 200 draws, so no scenario could be reported over draws. With the priors there is
+one region: the estimates still print as the appendix does (-0.24, -0.03, 0.76), the draws' spreads are close to the
+appendix's standard errors (0.010, 0.009 and 0.087 against 0.01, 0.01 and 0.09), and the model steps at all 200 draws.
+The priors are a hundred times and eleven times as wide as those standard errors, and move the three estimates by 0.00002,
+0.00001 and 0.002. Alternative, not taken: have the peak method draw only from the highest peak when a prior is flat, which
+changes a building block for the sake of one model. Other equations of the same form (an adjustment speed times a long-run
+relation) keep flat priors: no second peak was found in them, in 16 starts each. (b) Experiment B of decision 96 (the cash
+rate 1 point above baseline for four quarters, then at baseline) is not reported for MARTIN. With the cash rate pinned at
+baseline and its rule switched off for good, MARTIN's output does not return: at the estimates it is 0.80 per cent below
+baseline in quarter 5 and 1.36 below in quarter 20, still falling. Experiment B stays for the SVAR and the DSGE models;
+between MARTIN and the others the comparison is experiment A.
+
+**100. Attribution along a path of edits; a report computes a scenario once (2026-12-04; attribution as agreed in decision
+96 (c), the details my choice).** (a) `attribute` (`mutatis.versions.run`, and `python -m mutatis attribute`) takes a model,
+edits to start from, and steps, each a named list of edits applied together. The versions are the start and the model after
+each step. Every version's reported quantities are summarised, and a step's movement is the change in each quantity's median
+and mean from the version before, so the movements add up to the change from the first version to the last. A step is a
+list and not one edit because a working model is needed at every version, and most single edits of a real expansion leave
+none (a block added before the equations that use it are replaced). (b) Nothing is estimated that need not be. A version is
+estimated without its scenarios and shared names, which cannot change a posterior, through the ordinary run, so a result
+already in the store is used; and a step that changes only scenarios and shared names keeps the posterior of the version
+before it, draw for draw. The benchmark's exchange-rate exercise is such a step after experiment A
+(`demos/cash_rate_rise/exchange_rate_held.yaml`). (c) The movements depend on the order of the steps; a different order
+is a different question, and nothing averages over orders (that needs every version of every order estimated). Where two
+versions have different posteriors their draws are not paired, so a movement is a difference of summaries, with no interval
+of its own. (d) A report computes all its quantities from one solved model and one context for each draw, so a scenario
+several quantities read is computed once; before, each quantity solved the model and computed the scenario again. Found on
+MARTIN: every computation of its scenario is compiled anew and leaves about 15,000 memory mappings in the process (measured:
+1,140 before, 16,408, 31,564 and 46,720 after one, two and three; back to 1,246 once JAX's compiled programs are cleared),
+and the operating system allows a process 65,530, so a report of three quantities on the exchange-rate exercise (two
+scenarios each) stopped with "cannot allocate memory". Still so: a scenario is compiled again each time it is computed, so
+one process holds about four of MARTIN's; and storing a run computes its reported quantities twice. Checked:
+`tests/test_attribution.py` (a VAR by the exact formula and through the command; a model that is not linear, block by
+block: each version equals running it alone, movements are the changes and add up, a scenario-only step estimates
+nothing), `tests/test_concepts.py` (a two-quantity report computes its scenario once). Alternatives for (a): one edit a
+step (no working model in between); a comparison of first and last only (what `compare` does, with no credit to steps).
+

@@ -9,7 +9,8 @@ What "reproduced" means here was fixed before anything was run (decision 88):
 
 - At the workfile's data every identity of the specification holds, to rounding error; the exceptions are listed with their
   reasons (reference/identities.csv), and the test fails if a listed one holds after all.
-- For each estimated equation, the peak of the posterior under flat priors, with the likelihood computed block by block
+- For each estimated equation, the peak of the posterior under flat priors (wide ones on three long-run coefficients, which
+  move no printed digit: decision 99), with the likelihood computed block by block
   (every block's inputs taken from the data, as the equations were estimated), equals the coefficients the appendix prints,
   to the printed digits (reference/coefficients.csv). The exceptions are marked there and described in reference/README.md;
   the test fails if a marked one matches after all.

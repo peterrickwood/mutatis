@@ -173,5 +173,32 @@ def test_a_stored_run_is_reported_on_with_a_scenario_and_shared_names_added_and_
         for statistic in ("mean", "sd", "ci68_lower", "ci68_upper"):
             np.testing.assert_allclose(summaries[report[0]][statistic], fresh.summary["quantities"][report[0]][statistic], rtol=1e-9, atol=1e-12)
     assert abs(summaries[report[0]]["mean"][0] - 1.0) < 1e-8 and summaries[report[0]]["sd"][3] > 0
+    with np.load(fresh.folder / "quantities.npz") as draws:   # the median is stored beside the mean: the summary to read when a few draws are extreme
+        np.testing.assert_allclose(summaries[report[0]]["median"], np.median(draws["q0"], axis=0), rtol=1e-9)
     with pytest.raises(ValueError, match="more than scenarios and shared names"):
         runs.report_on(stored, report, added + [e.SetPrior("spending.a", "normal(0, 5)")])
+    # A run that itself added a scenario can be asked about another of the same name: its own scenario is not carried over.
+    longer = [e.AddScenario("up", Scenario(6, "2012Q1", (Hold("log_spending", "surprise", add=0.01, periods=4),)))]
+    again = runs.report_on(fresh, report, longer, e.apply_edits(plain, added[:2]))
+    np.testing.assert_allclose(again[report[0]]["mean"][:4], 1.0, atol=1e-8)
+
+
+def test_a_report_computes_each_scenario_once_however_many_quantities_read_it(tmp_path, monkeypatch):
+    """Two quantities read the same scenario. Its paths are computed once for the report (one context for each draw, which
+    every quantity shares), and each quantity equals what a report of it alone gives."""
+    from mutatis.quantities import scenario as scenarios
+    from mutatis.versions import run as runs
+
+    dataset, _, _, _ = _growth_data(n=80)
+    added = [e.AddConcept("log_spending", "log(C)"), e.AddConcept("surprise", "spending.e"),
+             e.AddScenario("up", Scenario(6, "2012Q1", (Hold("log_spending", "surprise", add=0.01, periods=2),)))]
+    report = ("100 * (scenario(up, log_spending) - baseline(up, log_spending))", "scenario(up, log_spending)")
+    stored = runs.run(load_model(GROWTH), dataset, store=tmp_path, route="by_block", method="peak")
+    alone = [runs.report_on(stored, (quantity,), added)[quantity] for quantity in report]
+    calls, compute = [], scenarios.scenario_paths
+    monkeypatch.setattr(scenarios, "scenario_paths", lambda *args, **kwargs: calls.append(1) or compute(*args, **kwargs))
+    together = runs.report_on(stored, report, added)
+    assert len(calls) == 1
+    for quantity, one in zip(report, alone):
+        for statistic in ("mean", "median", "sd"):
+            np.testing.assert_allclose(together[quantity][statistic], one[statistic], rtol=1e-12, atol=1e-14)

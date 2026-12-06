@@ -81,3 +81,22 @@ def test_the_run_command_offers_every_sampler():
     from mutatis.infer.estimate import SAMPLERS
 
     assert set(METHODS) == {"auto", *SAMPLERS}
+
+
+def test_draws_in_which_a_quantity_has_no_value_are_counted_and_left_out(monkeypatch):
+    """A quantity that cannot be computed in some draws (a scenario with no path there, say) must not turn every statistic into
+    "not a number", nor vanish silently: the statistics are over the draws that have a value, and the others are counted."""
+    import jax.numpy as jnp
+
+    from mutatis.infer.posterior import Posterior
+
+    draws = np.linspace(-1.0, 3.0, 9).reshape(-1, 1)     # two of the nine are negative
+    monkeypatch.setattr(runs, "_quantities_at", lambda problem, z, quantities: (jnp.where(z[0] < 0, jnp.nan, jnp.stack([z[0], 2 * z[0]])),))
+    stats = runs._summarise_quantities(None, Posterior(draws, np.full(9, 1 / 9), None, "made up"), None, ("anything",))["anything"]
+    kept = draws[draws[:, 0] >= 0, 0]
+    assert stats["draws"] == 7 and stats["draws_without_a_value"] == 2
+    np.testing.assert_allclose(stats["median"], [np.median(kept), 2 * np.median(kept)])
+    np.testing.assert_allclose(stats["mean"], [kept.mean(), 2 * kept.mean()])
+    monkeypatch.setattr(runs, "_quantities_at", lambda problem, z, quantities: (jnp.stack([z[0], 2 * z[0]]),))
+    stats = runs._summarise_quantities(None, Posterior(draws, np.full(9, 1 / 9), None, "made up"), None, ("anything",))["anything"]
+    assert stats["draws"] == 9 and stats["draws_without_a_value"] == 0

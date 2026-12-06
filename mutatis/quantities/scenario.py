@@ -10,7 +10,10 @@ computed by stepping a solved model forward (contract 1 only), so one definition
   later.
 
 The starting state is read from the data, just before the scenario's first quarter, with the outside variables' values from
-the data over the scenario; or, for a scenario with no start, it is zero with the outside variables at zero.
+the data over the scenario. A scenario with no start begins from zero with the outside variables at zero when the model's
+steps are straight lines or it is solved around a resting point (the gap to baseline is then the same from anywhere); when the
+model is stepped by solving its own equations, where zero means nothing, it begins as late as the data allow: in the last
+quarter that has every variable's value before it and the outside variables' values for the scenario's length (decision 98).
 """
 
 import jax
@@ -43,8 +46,10 @@ def shock_position(system: System, label: str) -> int:
 def start_of(system: System, scenario: Scenario, data: Arranged | None):
     """The state just before the scenario and the outside variables over it: (state (n,), outside (periods, m))."""
     n, m = system.n_variables, len(system.outside_labels)
-    if scenario.start is None:
+    if scenario.start is None and not system.stepped_exactly:
         return jnp.zeros(n), jnp.zeros((scenario.periods, m))
+    if scenario.start is None:
+        return latest_start(system, scenario.periods, data)[1:]
     if data is None or scenario.start not in data.dates:
         raise ScenarioError(f"the scenario starts in {scenario.start}, which is not in the data")
     states = data_states(system, data.observed, data.outside)
@@ -62,6 +67,20 @@ def start_of(system: System, scenario: Scenario, data: Arranged | None):
     return jnp.asarray(state), jnp.asarray(outside)
 
 
+def latest_start(system: System, periods: int, data: Arranged | None):
+    """Where a scenario with no start begins in a model stepped by solving its own equations: (the quarter, the state before
+    it, the outside variables over the scenario), for the last quarter that has both."""
+    states = None if data is None else data_states(system, data.observed, data.outside)
+    if states is None:
+        raise ScenarioError("a scenario with no start needs data from which the model's state can be read: this model is stepped by solving its own "
+                            "equations, so it cannot begin from zero")
+    for first in range(len(data.dates) - periods, system.presample - 1, -1):
+        state, outside = states[1][first - system.presample], data.outside[first:first + periods]
+        if not np.isnan(state).any() and not np.isnan(outside).any():
+            return data.dates[first], jnp.asarray(state), jnp.asarray(outside)
+    raise ScenarioError(f"no quarter of the data has every variable's value before it and the outside variables' values for the {periods} periods after")
+
+
 def reader(system: System, expr):
     """How to read a variable, or a shared name, from one period's state: a function of the state."""
     from mutatis.quantities.expressions import variable_index  # imported here: that module evaluates scenarios
@@ -75,27 +94,42 @@ def reader(system: System, expr):
     return lambda state: state[position]
 
 
-def scenario_paths(system: System, solved: SolvedModel, scenario: Scenario, data: Arranged | None = None):
+def scenario_paths(system: System, solved: SolvedModel, scenario: Scenario, data: Arranged | None = None, known: dict | None = None, following: tuple = ()):
     """(baseline, scenario): the state in each of the scenario's periods, each (periods, variables). Not a number from the first
-    period in which the model cannot be stepped, or no values of the adjusting shocks put the held variables on their paths."""
+    period in which the model cannot be stepped, or no values of the adjusting shocks put the held variables on their paths.
+    `known` holds the paths of the specification's scenarios already computed, by name (those a hold follows are added)."""
     from mutatis.spec.expr import parse_expression
 
     k = len(system.shock_labels)
     state, outside = start_of(system, scenario, data)
     step = lambda s, inputs: solved.step(s, inputs[0], inputs[1])
     baseline = simulate(step, state, (jnp.zeros((scenario.periods, k)), outside))
-    holds = [(reader(system, parse_expression(h.variable)), shock_position(system, h.adjusting), h.add, h.scale, h.periods or scenario.periods)
-             for h in scenario.hold]
+    known = {} if known is None else known
+    holds = []
+    for h in scenario.hold:
+        read_one, length = reader(system, parse_expression(h.variable)), h.periods or scenario.periods
+        if h.as_in is None:   # baseline times scale, plus what is added in each period held
+            path = jax.vmap(read_one)(baseline[:length]) * h.scale + (jnp.asarray(h.add) if isinstance(h.add, tuple) else h.add)
+        else:                 # where the variable is in another scenario of the specification
+            other = system.scenarios.get(h.as_in)
+            if other is None or h.as_in in following or other is scenario:
+                raise ScenarioError(f"{h.variable} follows its path in scenario {h.as_in!r}, " + ("which the specification does not have" if other is None else "which follows this one"))
+            if other.start != scenario.start or other.periods < length:
+                raise ScenarioError(f"{h.variable} follows its path in scenario {h.as_in!r}, which must start when this one does and last at least the {length} periods it is held")
+            if h.as_in not in known:
+                known[h.as_in] = scenario_paths(system, solved, other, data, known, following + (h.as_in,))
+            path = jax.vmap(read_one)(known[h.as_in][1][:length])
+        holds.append((read_one, shock_position(system, h.adjusting), path, length))
     ends = sorted({length for *_, length in holds} | {scenario.periods})
     pieces, begin = [], 0
     for end in ends:   # between two of these, the same variables are held
-        active = [h for h in holds if h[4] > begin]
+        active = [h for h in holds if h[3] > begin]
         if not active:
             piece = simulate(step, state, (jnp.zeros((end - begin, k)), outside[begin:end]))
         else:
             shocks = np.array([h[1] for h in active])
             read = lambda s, readers=tuple(h[0] for h in active): jnp.stack([r(s) for r in readers])   # the held values in one period's state
-            targets = jax.vmap(read)(baseline[begin:end]) * jnp.array([h[3] for h in active]) + jnp.array([h[2] for h in active])
+            targets = jnp.stack([h[2][begin:end] for h in active], axis=1)
 
             def miss(adjustment, args, shocks=shocks, read=read):
                 """How far the held values are from their targets after a step with the adjusting shocks at `adjustment`, each

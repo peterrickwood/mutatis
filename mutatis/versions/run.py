@@ -73,10 +73,12 @@ def summarise(problem, posterior: Posterior, key, report=()) -> dict:
 
 
 def _summarise_quantities(problem, posterior, key, report) -> dict:
-    """For each reported quantity, per element: the posterior mean, sd and 68% credible interval; or, when the rotation has no
+    """For each reported quantity, per element: the posterior mean, median, sd and 68% credible interval, over the draws in which
+    it has a value (`draws`), with the number in which it has none (`draws_without_a_value`); or, when the rotation has no
     prior, the set of posterior means and the 68% robust credible interval, from the ranges computed with each draw."""
     out = {}
     bounds = posterior.diagnostics.get("bounds", {})
+    by_draw = _quantities_by_draw(problem, posterior, key, tuple(q for q in report if q not in bounds))
     for quantity in report:
         if quantity in bounds:
             lower, upper = (np.asarray(b) for b in bounds[quantity])
@@ -85,11 +87,13 @@ def _summarise_quantities(problem, posterior, key, report) -> dict:
                              "robust68_lower": [r[0] for r in robust], "robust68_upper": [r[1] for r in robust],
                              "lower_sd": lower.std(axis=0).tolist(), "upper_sd": upper.std(axis=0).tolist(), "draws": int(len(lower))}
             continue
-        values = np.asarray(jax.vmap(lambda z: _quantity_at(problem, z, quantity))(_equal_weight_draws(posterior, key)))
-        values = values.reshape(len(values), -1)
+        values = by_draw[quantity]
+        whole = np.isfinite(values).all(axis=1)   # a draw in which the quantity could not be computed (a scenario with no path, say) is
+        if 0 < whole.sum() < len(values):          # counted and left out, not allowed to turn every statistic into "not a number"
+            values = values[whole]
         intervals = [shortest_centred_interval(values[:, i]) for i in range(values.shape[1])]
-        out[quantity] = {"mean": values.mean(axis=0).tolist(), "sd": values.std(axis=0).tolist(), "ci68_lower": [c[0] for c in intervals],
-                         "ci68_upper": [c[1] for c in intervals], "draws": int(len(values))}
+        out[quantity] = {"mean": values.mean(axis=0).tolist(), "median": np.median(values, axis=0).tolist(), "sd": values.std(axis=0).tolist(), "ci68_lower": [c[0] for c in intervals],
+                         "ci68_upper": [c[1] for c in intervals], "draws": int(len(values)), "draws_without_a_value": int((~whole).sum())}
     return out
 
 
@@ -99,11 +103,22 @@ def _equal_weight_draws(posterior, key):
     return jnp.asarray(posterior.resample(key, SUMMARY_DRAWS))
 
 
-def _quantity_at(problem, z, quantity):
+def _quantities_by_draw(problem, posterior, key, quantities: tuple[str, ...]) -> dict:
+    """Each of the quantities at every (equal-weight) draw, as an array (draws, elements)."""
+    if not quantities:
+        return {}
+    values = jax.vmap(lambda z: _quantities_at(problem, z, quantities))(_equal_weight_draws(posterior, key))
+    return {quantity: np.asarray(v).reshape(len(v), -1) for quantity, v in zip(quantities, values)}
+
+
+def _quantities_at(problem, z, quantities: tuple[str, ...]) -> tuple:
+    """The quantities at one draw, from one solved model and one context: what several of them need (a scenario's paths, above
+    all) is then computed once for the draw and not once for each quantity."""
     from mutatis.quantities.expressions import evaluate_quantity
 
     values, _ = problem.layout.constrain(z)
-    return evaluate_quantity(quantity, problem.context(values))
+    context = problem.context(values)
+    return tuple(evaluate_quantity(quantity, context) for quantity in quantities)
 
 
 def compare_with_reference(result: "Result", path: str | Path, reference_draws: int = 1000, standard_errors: float = 5.0,
@@ -226,12 +241,12 @@ def _quantity_draws(problem, posterior, key, report) -> dict:
     """Per reported quantity (by position in the report): its draws, or the lower and upper bounds of each draw."""
     out = {}
     bounds = posterior.diagnostics.get("bounds", {})
+    by_draw = _quantities_by_draw(problem, posterior, key, tuple(q for q in report if q not in bounds))
     for i, quantity in enumerate(report):
         if quantity in bounds:
             out[f"q{i}_lower"], out[f"q{i}_upper"] = (np.asarray(b) for b in bounds[quantity])
         else:
-            values = np.asarray(jax.vmap(lambda z: _quantity_at(problem, z, quantity))(_equal_weight_draws(posterior, key)))
-            out[f"q{i}"] = values.reshape(len(values), -1)
+            out[f"q{i}"] = by_draw[quantity]
     return out
 
 
@@ -268,12 +283,18 @@ def problem_of(result: Result, dataset: Dataset):
 def report_on(result: Result, report: tuple[str, ...], edits: list[Edit] | tuple[Edit, ...] = (), model: Model | None = None, seed: int = 0) -> dict:
     """Quantities from a stored run's own draws, with scenarios and shared names added and nothing estimated again: each
     quantity's summary, as `summarise` gives it. `edits` are applied to the stored specification, or to `model` if given (the
-    specification as it is now, with the run's own edits applied first). Either way the result must be the stored
-    specification apart from its scenarios and shared names, since those are the only parts that cannot change a posterior;
-    anything else is refused, and needs a run."""
+    specification as it is now, with those of the run's own edits that change what is estimated applied first; the scenarios
+    and shared names the run added are not carried over, so that it can be asked about other scenarios). Either way the
+    result must be the stored specification apart from its scenarios and shared names, since those are the only parts that
+    cannot change a posterior; anything else is refused, and needs a run."""
+    neutral = ("add_scenario", "remove_scenario", "add_concept", "remove_concept")
+    base = result.model if model is None else apply_edits(model, [edit_from_dict(d) for d in result.run["edits"] if next(iter(d)) not in neutral])
+    return _report_as(result, apply_edits(base, edits), report, seed)
+
+
+def _report_as(result: Result, edited: Model, report: tuple[str, ...], seed: int) -> dict:
+    """The quantities of `edited`, which must be the stored specification apart from scenarios and shared names, at the stored draws."""
     stored = result.model
-    base = stored if model is None else apply_edits(model, [edit_from_dict(d) for d in result.run["edits"]])
-    edited = apply_edits(base, edits)
     if replace(edited, scenarios={}, concepts={}) != replace(stored, scenarios={}, concepts={}):
         changed = sorted({edit.op for edit in diff(replace(stored, scenarios={}, concepts={}), replace(edited, scenarios={}, concepts={}))})
         raise ValueError(f"the specification differs from the one this run estimated in more than scenarios and shared names ({', '.join(changed)}): "
@@ -283,6 +304,40 @@ def report_on(result: Result, report: tuple[str, ...], edits: list[Edit] | tuple
         raise ValueError(f"{result.folder} was stored before runs kept their data, so quantities cannot be computed from it")
     problem = prepare(edited, dataset, route=result.run["route"], start=result.run["settings"].get("start", "auto"))
     return _summarise_quantities(problem, load_posterior(result), jax.random.split(jax.random.key(seed))[1], tuple(report))
+
+
+def attribute(model: Model, dataset: Dataset, steps: list[tuple[str, list[Edit]]], report: tuple[str, ...], store: str | Path = "results",
+              start: list[Edit] | tuple[Edit, ...] = (), seed: int = 0, route: str = "auto", method: str = "auto", **options) -> dict:
+    """What each step along a path of edits does to reported quantities (decision 100).
+
+    The versions are the model with `start` applied, then with each step's edits applied on top of the last, in order; a
+    step is a name and a list of edits that are applied together. Every version is estimated on the same data with the same
+    settings and its quantities summarised (as `summarise` does); a step's movement is the change in each quantity's median
+    and mean from the version before it, so the movements add up to the change from the first version to the last. They
+    depend on the order of the steps: a different order is a different question.
+
+    Nothing is estimated that need not be. What is estimated is a version without its scenarios and shared names (they
+    cannot change a posterior), through `run`, so a result already in the store is used; and a step that changes only
+    scenarios and shared names keeps the posterior of the version before it, draw for draw.
+
+    Returns {"versions": [{"name", "result" (the stored run's key), "estimated" (False if the posterior is the previous
+    version's), "quantities"}], "steps": [{"name", "movement": {quantity: {"median": [...], "mean": [...]}}}]}."""
+    versions = [("start", apply_edits(model, start))]
+    for name, edits in steps:
+        versions.append((name, apply_edits(versions[-1][1], edits)))
+    plain = [replace(version, scenarios={}, concepts={}) for _, version in versions]
+    out, result = {"versions": [], "steps": []}, None
+    for i, (name, version) in enumerate(versions):
+        estimated = i == 0 or plain[i] != plain[i - 1]
+        if estimated:
+            result = run(plain[i], dataset, store=store, seed=seed, route=route, method=method, **options)
+        quantities = _report_as(result, version, tuple(report), seed)
+        if i:
+            before = out["versions"][-1]["quantities"]
+            out["steps"].append({"name": name, "movement": {q: {statistic: (np.asarray(quantities[q][statistic]) - np.asarray(before[q][statistic])).tolist()
+                                                                 for statistic in ("median", "mean")} for q in report}})
+        out["versions"].append({"name": name, "result": result.folder.name, "estimated": estimated, "quantities": quantities})
+    return out
 
 
 def compare(a: Result, b: Result) -> str:

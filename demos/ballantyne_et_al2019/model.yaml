@@ -1226,8 +1226,10 @@ blocks:
     parameters:
       alpha0: {prior: flat}
       gamma:  {prior: flat}
-      beta1:  {prior: flat}
-      beta2:  {prior: flat}
+      # The long-run coefficients have a wide prior and not a flat one (decision 99): they enter only multiplied by gamma, so
+      # where gamma is zero the data say nothing about them, and with a flat prior that region holds unbounded probability.
+      beta1:  {prior: "normal(0, 1)"}
+      beta2:  {prior: "normal(0, 1)"}
       alpha1: {prior: flat}
       sigma:  {prior: flat, domain: positive}
     shocks: {e: "normal(0, sigma)"}
@@ -1244,7 +1246,7 @@ blocks:
     parameters:
       alpha0: {prior: flat}
       gamma:  {prior: flat}
-      beta1:  {prior: flat}
+      beta1:  {prior: "normal(0.5, 1)"}             # a weight; wide and not flat, as in services export prices (decision 99)
       alpha1: {prior: flat}
       sigma:  {prior: flat, domain: positive}
     shocks: {e: "normal(0, sigma)"}
@@ -1843,3 +1845,6 @@ concepts:
   output:       "100 * log(Y)"
   inflation:    "100 * (log(PTM) - log(PTM(-1)))"
   policy_shock: cash_rate.e
+  # For the exercise that shuts off the exchange rate: the real trade-weighted index, held at its baseline by its own shock.
+  exchange_rate:       "RTWI"
+  exchange_rate_shock: real_exchange_rate.e

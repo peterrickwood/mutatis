@@ -102,10 +102,15 @@ def scenario_from_dict(where: str, value: dict) -> Scenario:
     _check_keys(where, value, {"periods", "start", "hold"})
     holds = []
     for i, hold in enumerate(value.get("hold") or ()):
-        _check_keys(f"{where}.hold[{i}]", hold, {"variable", "adjusting", "add", "scale", "periods"})
+        _check_keys(f"{where}.hold[{i}]", hold, {"variable", "adjusting", "add", "scale", "periods", "as_in"})
         if "variable" not in hold or "adjusting" not in hold:
             raise SpecError(f"{where}.hold[{i}]: give the variable held and the shock adjusting")
-        holds.append(Hold(str(hold["variable"]), str(hold["adjusting"]), float(hold.get("add", 0.0)), float(hold.get("scale", 1.0)), hold.get("periods")))
+        add = hold.get("add", 0.0)
+        try:
+            holds.append(Hold(str(hold["variable"]), str(hold["adjusting"]), tuple(float(a) for a in add) if isinstance(add, list) else float(add),
+                              float(hold.get("scale", 1.0)), hold.get("periods"), _text(hold.get("as_in"))))
+        except (ValueError, TypeError) as error:
+            raise SpecError(f"{where}.hold[{i}]: {error}") from None
     try:
         return Scenario(periods=value.get("periods"), start=_text(value.get("start")), hold=tuple(holds))
     except ValueError as error:
@@ -117,8 +122,9 @@ def scenario_to_dict(scenario: Scenario) -> dict:
     if scenario.start is not None:
         out["start"] = scenario.start
     if scenario.hold:
-        out["hold"] = [{"variable": h.variable, "adjusting": h.adjusting, **({"add": h.add} if h.add != 0.0 else {}), **({"scale": h.scale} if h.scale != 1.0 else {}),
-                        **({"periods": h.periods} if h.periods is not None else {})} for h in scenario.hold]
+        out["hold"] = [{"variable": h.variable, "adjusting": h.adjusting, **({"add": list(h.add) if isinstance(h.add, tuple) else h.add} if h.add != 0.0 else {}),
+                        **({"scale": h.scale} if h.scale != 1.0 else {}), **({"periods": h.periods} if h.periods is not None and not isinstance(h.add, tuple) else {}),
+                        **({"as_in": h.as_in} if h.as_in is not None else {})} for h in scenario.hold]
     return out
 
 

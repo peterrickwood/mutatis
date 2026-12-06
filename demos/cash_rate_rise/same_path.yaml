@@ -1,0 +1,9 @@
+# Experiment B (decision 96): the same cash-rate path in every model for the whole horizon, 1 percentage point above baseline
+# for four quarters and then at baseline, so that differences between models are the economy's reaction and not the rule's.
+# In a forward-looking model each quarter of the path is a surprise (decision 91).
+- add_scenario:
+    name: rise
+    scenario:
+      periods: 20
+      hold:
+        - {variable: cash_rate, adjusting: policy_shock, add: [1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]}

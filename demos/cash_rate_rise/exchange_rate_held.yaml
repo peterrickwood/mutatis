@@ -1,0 +1,21 @@
+# A step after experiment A (one_quarter.yaml), for attribution: the exchange rate shut off, as the benchmark article does
+# it. The cash rate follows the path it takes in experiment A (kept here as the scenario `first`, which must stay the same as
+# one_quarter.yaml's) while the exchange rate is held at its baseline; the response that remains is what the other channels
+# carry, and what the step moves is the exchange rate's part. For a model whose specification says what exchange_rate and
+# exchange_rate_shock mean in it.
+#
+#   python -m mutatis attribute MODEL.yaml --data DATA.yaml --edits one_quarter.yaml --step exchange_rate_held.yaml --report report.yaml
+- remove_scenario: {name: rise}
+- add_scenario:
+    name: first
+    scenario:
+      periods: 20
+      hold:
+        - {variable: cash_rate, adjusting: policy_shock, add: 1.0, periods: 1}
+- add_scenario:
+    name: rise
+    scenario:
+      periods: 20
+      hold:
+        - {variable: cash_rate, adjusting: policy_shock, as_in: first}
+        - {variable: exchange_rate, adjusting: exchange_rate_shock}

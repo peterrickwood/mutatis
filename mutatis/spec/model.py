@@ -142,13 +142,29 @@ class Restriction:
 class Hold:
     """One variable held on a path in a scenario, and the shock that adjusts to keep it there. The path is the variable's
     baseline value times `scale` plus `add` (so the defaults hold it at baseline), for the scenario's first `periods` periods
-    (all of them if None)."""
+    (all of them if None). `add` is one number, or one number for each period held, for a path that changes over time
+    (1, 1, 1, 1, 0, 0, ...: one above baseline for four periods, then at baseline); `periods` is then their count. Or, with
+    `as_in` naming another scenario of the specification, the path is the one the variable takes in that scenario (decision
+    98): the same path for one variable while something else is held differently."""
 
     variable: str
     adjusting: str
-    add: float = 0.0
+    add: float | tuple[float, ...] = 0.0
     scale: float = 1.0
     periods: int | None = None
+    as_in: str | None = None
+
+    def __post_init__(self):
+        if isinstance(self.add, (list, tuple)):
+            object.__setattr__(self, "add", tuple(float(a) for a in self.add))
+            if not self.add:
+                raise ValueError(f"{self.variable}: a path of additions has at least one value")
+            if self.periods is None:
+                object.__setattr__(self, "periods", len(self.add))
+            elif self.periods != len(self.add):
+                raise ValueError(f"{self.variable} is held for {self.periods} periods but its path of additions has {len(self.add)} values")
+        if self.as_in is not None and (self.add != 0.0 or self.scale != 1.0):
+            raise ValueError(f"{self.variable} follows its path in scenario {self.as_in!r}, so it takes no `add` or `scale`")
 
 
 @dataclass(frozen=True)
