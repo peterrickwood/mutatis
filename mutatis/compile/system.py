@@ -27,7 +27,7 @@ from mutatis.compile.symbols import OUTSIDE, PARAMETER, SHOCK, VARIABLE, Ref
 from mutatis.dist.domains import Domain
 from mutatis.spec.checks import check, instances
 from mutatis.spec.expr import Binary, Call, Expr, Index, Num, Shift, Unary, parse_expression
-from mutatis.spec.model import Model, Parameter, port
+from mutatis.spec.model import Block, Model, Parameter, port
 
 
 @dataclass(frozen=True)
@@ -259,17 +259,24 @@ class LongRun:
         return len(self.labels)
 
 
+def _scheme(model: Model, block: Block, instance: Block) -> tuple[str, str | None]:
+    """How the expected future values in an instance's equations are computed: by its own setting, else its template's, else
+    the model's (decision 101). A discounting factor is a model-level parameter."""
+    own = instance.expectations if instance.expectations is not None else block.expectations
+    scheme, factor = parse_scheme(model.expectations if own is None else own)
+    if factor is not None and factor not in model.parameters:
+        raise CompileError(f"the discounting factor {factor!r} must be a model-level parameter")
+    return scheme, factor
+
+
 def compile_model(model: Model) -> System:
     findings = check(model)
     if findings:
         raise CompileError("the specification has problems:\n  " + "\n  ".join(map(str, findings)))
-    scheme, factor = parse_scheme(model.expectations)
     sets = model.sets
     variable_axes, outside_axes, block_outputs = _variables(model)
     derived_axes, derived_outputs = _variables(model, long_run=True)[::2]
     parameters = _parameters(model)
-    if factor is not None and factor not in model.parameters:
-        raise CompileError(f"the discounting factor {factor!r} must be a model-level parameter")
     model_keys = {**{p: p for p in model.parameters}, **{d: d for d in derived_axes}}   # computed parameters are model-level
 
     reducer = LagReducer()
@@ -289,6 +296,7 @@ def compile_model(model: Model) -> System:
                 scope = Scope(parameter_keys, shock_keys, set(variable_axes), set(outside_axes), sets)
             bindings = {k: element_node(_element_value(sets, block.over[1], v)) for k, v in binding.items()} if block.over else {}
             definitions = {k: substitute(parse_expression(v), bindings) for k, v in instance.definitions.items()}
+            scheme, factor = _scheme(model, block, instance)
             for text in instance.equations:
                 parsed = parse_expression(text)
                 residual = Binary("-", parsed.left, parsed.right)

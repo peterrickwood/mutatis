@@ -118,6 +118,8 @@ def _block(name: str, old: Block, new: Block) -> list[e.Edit]:
     if not same_structure:
         return [e.ReplaceBlock(name, replace(new, overrides={}, over=None))] + _overrides(name, replace(old, overrides={}), new)
     out = _parameters(name, old.parameters, new.parameters)
+    if old.expectations != new.expectations:
+        out.append(e.SetExpectations(new.expectations, name))
     for shock, value in new.shocks.items():
         if old.shocks[shock] != value:
             out.append(e.SetShock(f"{name}.{shock}", value.distribution))

@@ -115,6 +115,56 @@ def test_discounted_expectations_scale_the_term():
     np.testing.assert_allclose(A, [[0, 0], [0, -0.45]])
 
 
+def test_a_block_may_have_its_own_expectations_setting():
+    """Decision 101: the expected values in a block's own equations follow the block's setting; every other block follows the
+    model's. Two blocks that look ahead, the model discounting and one block rational, and the other way round."""
+    wage = Block(inputs=("p",), outputs=("w",), parameters={"c": Parameter(fixed=0.4)}, equations=("w = p + c * E(w(+1))",))
+    base = e.AddParameter("m", Parameter(fixed=0.9)).apply(e.AddBlock("wage", wage).apply(toy("forward_looking")))
+    params = {"demand.rho": jnp.array(0.8), "demand.sigma_x": jnp.array(1.0), "price.a": jnp.array(0.5), "wage.c": jnp.array(0.4), "m": jnp.array(0.9)}
+    lead = lambda model: np.asarray(jacobians(compile_model(model), params)[0][0])
+    np.testing.assert_allclose(lead(base), [[0, 0, 0], [0, -0.5, 0], [0, 0, -0.4]])
+    discounting = e.SetExpectations("discounted(m)").apply(base)
+    np.testing.assert_allclose(lead(discounting), [[0, 0, 0], [0, -0.45, 0], [0, 0, -0.36]])
+    np.testing.assert_allclose(lead(e.SetExpectations("rational", "price").apply(discounting)), [[0, 0, 0], [0, -0.5, 0], [0, 0, -0.36]])
+    np.testing.assert_allclose(lead(e.SetExpectations("discounted(m)", "wage").apply(base)), [[0, 0, 0], [0, -0.5, 0], [0, 0, -0.36]])
+    one_naive = compile_model(e.SetExpectations("naive", "wage").apply(base))
+    (A, _, C, *_), _ = jacobians(one_naive, params)
+    np.testing.assert_allclose(A, [[0, 0, 0], [0, -0.5, 0], [0, 0, 0]])
+    np.testing.assert_allclose(C, [[-0.8, 0, 0], [0, 0, 0], [0, 0, -0.4]])   # E w(+1) became w(-1); the price still looks ahead
+    assert one_naive.has_expectations
+    with pytest.raises(CompileError, match="must be a model-level parameter"):
+        compile_model(e.SetExpectations("discounted(a)", "price").apply(base))
+
+
+def test_a_replaced_instance_follows_its_own_setting_then_its_templates():
+    """An instance of a template replaced by a block of its own: its setting if it has one, else the template's, else the model's."""
+    text = toy_text("forward_looking").replace("blocks:\n", "sets:\n  goods: [g1, g2]\n\nparameters:\n  m: {fixed: 0.9}\n\nblocks:\n", 1)
+    model = e.AddBlock("wage[j in goods]", Block(inputs=("p",), outputs=("w[j]",), parameters={"c": Parameter(fixed=0.4)},
+                                                  equations=("w[j] = p + c * E(w[j](+1))",))).apply(load_model(text))
+    own = lambda scheme: Block(inputs=("p",), outputs=("w[g2]",), equations=("w[g2] = p + 0.4 * E(w[g2](+1))",), expectations=scheme)
+    params = {"demand.rho": jnp.array(0.8), "demand.sigma_x": jnp.array(1.0), "price.a": jnp.array(0.5), "wage.c": jnp.array(0.4), "m": jnp.array(0.9)}
+    lead = lambda model: np.diag(np.asarray(jacobians(compile_model(model), params)[0][0]))
+    template_discounts = e.SetExpectations("discounted(m)", "wage").apply(model)
+    np.testing.assert_allclose(lead(template_discounts), [0, -0.5, -0.36, -0.36])
+    np.testing.assert_allclose(lead(e.ReplaceBlock("wage[g2]", own(None)).apply(template_discounts)), [0, -0.5, -0.36, -0.36])
+    np.testing.assert_allclose(lead(e.ReplaceBlock("wage[g2]", own("rational")).apply(template_discounts)), [0, -0.5, -0.36, -0.4])
+
+
+@pytest.mark.parametrize("name, block", [("two_variable", "dynamics"), ("error_correction", "spending"), ("hidden_level", "level")])
+@pytest.mark.parametrize("scheme", ["naive", "discounted(m)"])
+def test_a_blocks_own_setting_leaves_a_backward_looking_block_unchanged(name, block, scheme):
+    """A block with no expected future values comes out the same whatever its own setting (decision 101, on models that only
+    look back)."""
+    model = e.AddParameter("m", Parameter(fixed=0.9)).apply(toy(name))
+    plain, other = compile_model(model), compile_model(e.SetExpectations(scheme, block).apply(model))
+    assert not other.has_expectations and [q.text for q in plain.equations] == [q.text for q in other.equations]
+    rng = np.random.default_rng(0)
+    n, k, m = plain.n_variables, len(plain.shock_labels), len(plain.outside_labels)
+    args = [jnp.asarray(rng.normal(size=size)) for size in (n, n, n, k, m)]
+    params = {key: jnp.asarray(rng.uniform(0.2, 0.8, size=info.shape)) if info.shape != (2, 2) else jnp.eye(2) * 0.7 + 0.1 for key, info in plain.parameters.items()}
+    np.testing.assert_array_equal(np.asarray(plain.residual(*args, params)), np.asarray(other.residual(*args, params)))
+
+
 def toy_text(name):
     from tests.spec.fixtures import MODELS
     return (MODELS / f"{name}.yaml").read_text()

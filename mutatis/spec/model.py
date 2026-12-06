@@ -59,7 +59,11 @@ class Block:
     All long-run blocks are solved together, for every set of parameter values, before the model itself; their `steady_state`
     values are where that search starts. Any block may then use their outputs by name, like model-level parameters. Typically
     such a block sets parameters so that the model's resting point meets targets (investment is 22% of output), the targets
-    being ordinary parameters, fixed or with a prior."""
+    being ordinary parameters, fixed or with a prior.
+
+    A block may have its own expectations setting (`expectations`, decision 101): how the expected future values in its own
+    equations are computed, whatever they are expectations of. Without one it follows the model's setting; a replaced
+    instance of a template follows its own, then the template's, then the model's."""
 
     inputs: tuple[str, ...] = ()
     outputs: tuple[str, ...] = ()
@@ -75,6 +79,7 @@ class Block:
     long_run: bool = False                 # a long-run block: holds in the long run; its outputs are parameters (see above)
     sample: tuple[tuple[str | None, str | None], ...] | None = None   # the block's own estimation sample: one or more spans, each a
     #                           (first, last) quarter. Used only when the likelihood is computed block by block (decisions 89, 95)
+    expectations: str | None = None        # the block's own expectations setting; None: the model's (decision 101)
 
     def __post_init__(self):
         for name in ("inputs", "outputs", "equations"):
@@ -83,8 +88,8 @@ class Block:
             object.__setattr__(self, "over", tuple(self.over))
         if self.code is not None and self.equations:
             raise ValueError("a block has either equations or code, not both")
-        if self.long_run and (self.shocks or self.initial or self.code is not None or self.sample is not None):
-            raise ValueError("a long-run block has no shocks, initial values, code or sample")
+        if self.long_run and (self.shocks or self.initial or self.code is not None or self.sample is not None or self.expectations is not None):
+            raise ValueError("a long-run block has no shocks, initial values, code, sample or expectations setting")
         if self.sample is not None:
             object.__setattr__(self, "sample", _checked_sample(self.sample))
 

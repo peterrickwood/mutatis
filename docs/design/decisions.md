@@ -1384,3 +1384,26 @@ block: each version equals running it alone, movements are the changes and add u
 nothing), `tests/test_concepts.py` (a two-quantity report computes its scenario once). Alternatives for (a): one edit a
 step (no working model in between); a comparison of first and last only (what `compare` does, with no credit to steps).
 
+
+**101. A block may have its own expectations setting (2026-12-06; agreed by Peter, the details my choice).** A block's
+`expectations:` says how the expected future values in its own equations are computed; a block without one follows the
+model's setting, as before. A replaced instance of a template follows its own setting, else the template's, else the
+model's. A long-run block has none. The edit `set_expectations` takes an optional `target`, a block; with a target and no
+scheme the block goes back to following the model. A discounting factor is still a model-level parameter. The setting goes
+by whose equation an expectation is written in, not by what is expected: the world block's expectation of technology
+growth follows the world block's setting. Why: the flagship's step from rational to discounted expectations on the housing
+model (`demos/cash_rate_rise/discounted_expectations.yaml`). At the stored rational estimates, with nothing estimated
+again, a discount of 0.9 on every expectation raises the log likelihood by 381. Split by block it is +433 for the world
+block's expectations alone and -60 for every other block's alone. The world block's parameters are all fixed, and it
+predicts foreign output growth a quarter ahead with a standard deviation of 0.12 where the data's is 0.62 (the errors are
+beyond three predicted standard deviations in 33 of 99 quarters), so anything that widens that prediction gains, and a
+discount happens to. One discount for the whole model, estimated, would be fitted to the world block and say nothing
+about expectations at home. With the setting per block, `demos/cash_rate_rise/discounted_at_home.yaml` discounts
+everywhere and sets the world block back to rational. Checked: `tests/compile/test_system.py` (two blocks that look ahead
+under different settings; a replaced instance; a block's own setting on three models that only look back changes
+nothing), `tests/spec/` (the edit, its removal, diff, reading and writing, the checks); and on the housing model the
+per-block setting gives the log likelihoods that a multiplier written by hand on each expectation gives (-4444.45 for the
+world block alone, -4936.78 for the rest alone, at a discount of 0.9). Alternatives: free the world block's shock sizes
+first (with its demand shock five times larger, which alone raises the log likelihood by 745, the world block's discount
+still gains 110); fix the discount instead of estimating it (no estimate, and the world block's misfit then only cancels if
+the two parts of the likelihood separate, which was not checked); a setting per equation (finer than anything asked for).

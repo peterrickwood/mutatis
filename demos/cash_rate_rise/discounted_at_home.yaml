@@ -1,0 +1,5 @@
+# From rational to discounted expectations at home only: as discounted_expectations.yaml, but the world block keeps rational
+# expectations, so the discount is on what people in the modelled economy expect and the rest of the world is left as it was.
+# For any model with a block named world.
+- include: discounted_expectations.yaml
+- set_expectations: {target: world, scheme: rational}

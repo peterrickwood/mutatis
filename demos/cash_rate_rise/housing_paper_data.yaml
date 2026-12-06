@@ -1,0 +1,49 @@
+# The data for the path from the base DSGE (Rees, Smith and Hall 2015) to the housing DSGE (Gibbs, Hambur and Nodari 2018), so
+# that every version along it is estimated on the same data: the housing paper's own sheet (demos/gibbs_hambur_nodari2018/
+# data.yaml: 1992Q2 to 2016Q4, every series demeaned), with one series more. The base model observes the exchange rate as a
+# depreciation rate (s_growth); the sheet has its appreciation rate (ntwi_growth), which the later versions observe. Both are
+# here, one minus the other. Every other series the base model observes is on the sheet under the same name, a later vintage
+# than the base paper's.
+sources:
+  - url: https://www.rba.gov.au/publications/rdp/2018/2018-04/rdp-2018-04-supplementary-information.zip
+    sha256: "31ec3322b868b0afe41528226894ce299c61f39b8a1e3f70a3704ca885abff64"
+    member: Domestic Sector/FourSectorData.xlsx
+    sheet: DynareInput
+    columns: {gdp_growth: gdp_growth, c_growth: c_growth, inve_growth: inve_growth, g_growth: g_growth, infl_obs: infl_obs, r_obs: r_obs,
+              y_star_growth: y_star_growth, infl_star_obs: infl_star_obs, r_star_obs: r_star_obs, p_star_z_growth: p_star_z_growth,
+              infl_n_obs: infl_n_obs, y_va_z_growth: y_va_z_growth, y_va_n_growth: y_va_n_growth, y_va_m_growth: y_va_m_growth,
+              ntwi_growth: ntwi_growth, z_x_growth: z_x_growth, y_m_x_growth: y_m_x_growth, hours_growth: hours_growth,
+              infl_m_obs: infl_m_obs, pi_w_n_obs: pi_w_n_obs, pi_w_m_obs: pi_w_m_obs, pi_w_z_obs: pi_w_z_obs, pi_w_h_obs: pi_w_h_obs,
+              infl_h_obs: infl_h_obs, y_va_h_growth: y_va_h_growth, inve_h_growth: inve_h_growth}
+    attribution: Reserve Bank of Australia, supplementary information for RDP 2018-04 (the read-me says "All files are available for external release").
+series:
+  gdp_growth: gdp_growth
+  c_growth: c_growth
+  inve_growth: inve_growth
+  g_growth: g_growth
+  infl_obs: infl_obs
+  r_obs: r_obs
+  y_star_growth: y_star_growth
+  infl_star_obs: infl_star_obs
+  r_star_obs: r_star_obs
+  p_star_z_growth: p_star_z_growth
+  infl_n_obs: infl_n_obs
+  y_va_z_growth: y_va_z_growth
+  y_va_n_growth: y_va_n_growth
+  y_va_m_growth: y_va_m_growth
+  ntwi_growth: ntwi_growth
+  s_growth: -ntwi_growth
+  z_x_growth: z_x_growth
+  y_m_x_growth: y_m_x_growth
+  hours_growth: hours_growth
+  infl_m_obs: infl_m_obs
+  pi_w_n_obs: pi_w_n_obs
+  pi_w_m_obs: pi_w_m_obs
+  pi_w_z_obs: pi_w_z_obs
+  pi_w_h_obs: pi_w_h_obs
+  infl_h_obs: infl_h_obs
+  y_va_h_growth: y_va_h_growth
+  inve_h_growth: inve_h_growth
+sample: {first: 1992Q2, last: 2016Q4}
+demean: true
+attribution: see the source

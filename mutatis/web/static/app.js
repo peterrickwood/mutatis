@@ -554,7 +554,7 @@ function nodePanel(m, node, parameters, fit) {
   if (node.kind === "block") {
     const b = m.blocks.find(x => x.name === node.name);
     out.append(el("h2", {}, b.name, b.template ? el("span", {class: "chip", text: `one for each ${b.template.index} in ${b.template.set}: ${b.template.elements.join(", ")}`}) : null));
-    out.append(facts([["takes in", b.inputs.join(", ") || "nothing"], ["gives out", b.outputs.join(", ")]]));
+    out.append(facts([["takes in", b.inputs.join(", ") || "nothing"], ["gives out", b.outputs.join(", ")], ...(b.expectations ? [["expectations", `${b.expectations} (its own setting)`]] : [])]));
     out.append(blockPanel(b));
     for (const o of b.overrides) out.append(el("h3", {text: `Instance ${o.element}: replaced by a block of its own`}), blockPanel(o));
     if (b.parameters.length) out.append(ownedPanels(parameters, b.name));

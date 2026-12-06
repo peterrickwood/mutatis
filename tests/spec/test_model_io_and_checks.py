@@ -94,6 +94,19 @@ def test_a_blocks_own_sample_is_read_written_and_compared():
             load_model(text.replace("{first: 1993Q1, last: 2018Q2}", wrong))
 
 
+def test_a_blocks_own_expectations_setting_is_read_written_and_checked():
+    """Decision 101: `expectations` on a block."""
+    text = (MODELS / "forward_looking.yaml").read_text().replace("    inputs: [x]\n", "    inputs: [x]\n    expectations: naive\n")
+    model = load_model(text)
+    assert model.expectations == "rational" and model.blocks["price"].expectations == "naive" and model.blocks["demand"].expectations is None
+    assert load_model(dump_model(model)) == model and check(model) == []
+    assert yaml.safe_load(dump_model(model))["blocks"]["price"]["expectations"] == "naive"
+    findings = check(load_model(text.replace("expectations: naive", "expectations: hopeful")))
+    assert [f.where for f in findings] == ["price.expectations"] and "unknown scheme" in findings[0].message
+    with pytest.raises(SpecError, match="long-run block"):
+        load_model(text.replace("expectations: naive", "expectations: naive\n    long_run: true"))
+
+
 def test_a_blocks_sample_with_gaps_is_several_spans():
     """Decision 95: an equation estimated leaving out quarters inside its sample gives the spans it was estimated on."""
     from mutatis.spec.diff import diff

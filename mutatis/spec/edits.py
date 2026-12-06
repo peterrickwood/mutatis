@@ -213,11 +213,22 @@ class SetShock(Edit):
 
 @dataclass(frozen=True)
 class SetExpectations(Edit):
+    """Set how expected future values are computed: for the model, or with `target` for one block's own equations (decision
+    101). With a target and no scheme, the block goes back to following the model's setting."""
+
     op: ClassVar[str] = "set_expectations"
-    scheme: str
+    scheme: str | None = None
+    target: str | None = None
 
     def apply(self, model):
-        return replace(model, expectations=self.scheme)
+        if self.target is None:
+            if self.scheme is None:
+                raise EditError("set_expectations: give a scheme")
+            return replace(model, expectations=self.scheme)
+        block = _block(model, self.target)
+        if block.long_run:
+            raise EditError(f"set_expectations: {self.target!r} is a long-run block, which has no expectations")
+        return _with_block(model, self.target, replace(block, expectations=self.scheme))
 
 
 @dataclass(frozen=True)

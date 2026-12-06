@@ -28,7 +28,11 @@ def check(model: Model) -> list[Finding]:
     clash = elements & set(model.sets)
     if clash:
         findings.append(Finding("sets", f"names used both as a set and as an element: {sorted(clash)}"))
-    findings += _expectations(model)
+    findings += _expectations("expectations", model.expectations)
+    for name, block in model.blocks.items():
+        for where, own in ((name, block), *((f"{name}.overrides.{element}", instance) for element, instance in block.overrides.items())):
+            if own.expectations is not None:
+                findings += _expectations(f"{where}.expectations", own.expectations)
     for name, text in model.calendar.items():
         findings += _parses(f"calendar.{name}", text)
     findings += _parameters("parameters", model.parameters, model)
@@ -56,14 +60,14 @@ def _parses(where: str, text: str, shifts: bool = True) -> list[Finding]:
     return []
 
 
-def _expectations(model: Model) -> list[Finding]:
+def _expectations(where: str, setting: str) -> list[Finding]:
     try:
-        expr = parse_expression(model.expectations, shifts=False)
+        expr = parse_expression(setting, shifts=False)
     except ParseError as error:
-        return [Finding("expectations", str(error))]
+        return [Finding(where, str(error))]
     name = expr.id if isinstance(expr, Name) else expr.func if isinstance(expr, Call) else None
     if name not in EXPECTATION_SCHEMES:
-        return [Finding("expectations", f"unknown scheme {model.expectations!r}; known: {sorted(EXPECTATION_SCHEMES)}")]
+        return [Finding(where, f"unknown scheme {setting!r}; known: {sorted(EXPECTATION_SCHEMES)}")]
     return []
 
 

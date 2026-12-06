@@ -57,7 +57,7 @@ def _text(value):
 
 def block_from_dict(where: str, value: dict) -> Block:
     _check_keys(where, value, {"inputs", "outputs", "parameters", "definitions", "shocks", "initial", "steady_state", "equations", "code", "overrides",
-                               "long_run", "sample"})
+                               "long_run", "sample", "expectations"})
     if not isinstance(value.get("long_run", False), bool):
         raise SpecError(f"{where}.long_run: true or false, got {value['long_run']!r}")
     shocks = {}
@@ -81,7 +81,7 @@ def block_from_dict(where: str, value: dict) -> Block:
                      initial={k: str(v) for k, v in (value.get("initial") or {}).items()},
                      steady_state={k: str(v) for k, v in (value.get("steady_state") or {}).items()},
                      equations=tuple(str(e) for e in (value.get("equations") or ())), code=value.get("code"), overrides=overrides,
-                     long_run=value.get("long_run", False), sample=sample)
+                     long_run=value.get("long_run", False), sample=sample, expectations=_text(value.get("expectations")))
     except ValueError as error:
         raise SpecError(f"{where}: {error}") from None
 
@@ -177,6 +177,8 @@ def parameter_to_dict(parameter: Parameter) -> dict:
 
 def block_to_dict(block: Block) -> dict:
     out: dict[str, Any] = {"long_run": True} if block.long_run else {}
+    if block.expectations is not None:
+        out["expectations"] = block.expectations
     if block.inputs:
         out["inputs"] = list(block.inputs)
     if block.outputs:

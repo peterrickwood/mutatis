@@ -1,0 +1,6 @@
+# From rational to discounted expectations (Gabaix's cognitive discounting): every expected future value is multiplied by one
+# factor, m_expect, between 0 and 1, so that people respond less to what they expect of the future. At 1 it is rational
+# expectations. The prior is centred on 0.85, the value Gabaix (2020, "A Behavioral New Keynesian Model", Table 1) sets for a
+# quarterly model. A step for any model whose equations are written in deviations from its long run.
+- add_parameter: {target: m_expect, parameter: {prior: "beta(mean=0.85, sd=0.1)"}}
+- set_expectations: {scheme: "discounted(m_expect)"}

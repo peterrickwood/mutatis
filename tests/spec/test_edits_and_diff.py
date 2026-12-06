@@ -21,6 +21,7 @@ SINGLE_EDITS = [
     ("forward_looking", e.SetPrior("price.a", fixed=0.5)),
     ("forward_looking", e.SetPrior("demand.rho", prior="uniform(0, 1)")),
     ("forward_looking", e.SetExpectations("naive")),
+    ("forward_looking", e.SetExpectations("naive", "price")),
     ("forward_looking", e.ReplaceEquation("price", 0, "p = x + a * E(p(+1)) + 0")),
     ("forward_looking", e.SetShock("demand.e", "student_t(4, 0, sigma_x)")),
     ("forward_looking", e.AddParameter("price.b", Parameter(fixed=0.1))),
@@ -49,6 +50,20 @@ def test_single_edit(name, edit):
     assert edit_from_dict(edit.to_dict()) == edit
     assert diff(before, after) == [edit]
     assert apply_edits(before, diff(before, after)) == after
+
+
+def test_a_blocks_own_expectations_setting_is_set_and_removed_by_an_edit():
+    """Decision 101: with a target, set_expectations sets one block's own setting; with no scheme, the block follows the model again."""
+    plain = toy("forward_looking")
+    own = e.SetExpectations("naive", "price").apply(plain)
+    assert own.expectations == "rational" and own.blocks["price"].expectations == "naive" and own.blocks["demand"].expectations is None
+    back = e.SetExpectations(target="price")
+    assert back.apply(own) == plain and diff(own, plain) == [back] and edit_from_dict(back.to_dict()) == back
+    assert edit_from_dict({"set_expectations": {"target": "price", "scheme": "naive"}}) == e.SetExpectations("naive", "price")
+    with pytest.raises(EditError, match="no block"):
+        e.SetExpectations("naive", "wages").apply(plain)
+    with pytest.raises(EditError, match="give a scheme"):
+        e.SetExpectations().apply(plain)
 
 
 def test_the_housing_style_expansion_is_a_short_list_of_edits():
