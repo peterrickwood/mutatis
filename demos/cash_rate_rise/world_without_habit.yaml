@@ -1,0 +1,3 @@
+# From habit in the rest of the world's demand to none: the world block's habit, hab_star, fixed at 0, so that foreign demand
+# responds to a shock at once and not gradually. For any model with a parameter of that name.
+- set_prior: {target: hab_star, fixed: 0.0}
