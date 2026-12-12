@@ -5,7 +5,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mutatis.numerics.batching import hessian, one_at_a_time
+from mutatis.numerics.batching import hessian, in_batches, one_at_a_time
 from mutatis.numerics.parallel import working_memory
 
 A = np.random.default_rng(0).normal(size=(7, 7))
@@ -43,3 +43,18 @@ def test_one_at_a_time_holds_one_evaluation_s_working_memory_however_many_points
 def test_the_hessian_in_batches_of_directions_equals_jax_s(batch):
     x = np.random.default_rng(2).normal(size=7)
     np.testing.assert_allclose(jax.jit(hessian(_f, batch))(x), jax.hessian(_f)(x), rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize("n", [0, 1, 7, 8, 19])
+def test_in_batches_gives_each_point_s_value_with_one_compiled_program(n):
+    compiled = []
+
+    def f(x):
+        compiled.append(1)          # runs when the function is traced, so once for each program compiled
+        return jnp.sum(x**2) > 1.0
+
+    points = np.random.default_rng(n).normal(size=(n, 3))
+    g = in_batches(f, 8)
+    np.testing.assert_array_equal(g(points), np.sum(points**2, axis=1) > 1.0)
+    np.testing.assert_array_equal(g(points[: n // 2]), np.sum(points[: n // 2] ** 2, axis=1) > 1.0)
+    assert len(compiled) == 1

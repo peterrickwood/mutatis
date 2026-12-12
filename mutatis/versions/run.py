@@ -14,7 +14,6 @@ more time than it had, in which case it is run again and replaced (decision 102)
 """
 
 import hashlib
-import inspect
 import json
 import logging
 from dataclasses import dataclass, replace
@@ -25,7 +24,8 @@ import jax.numpy as jnp
 import numpy as np
 
 from mutatis import _jax_config  # noqa: F401
-from mutatis.infer.estimate import SAMPLERS, choose_method, estimate
+from mutatis.infer.estimate import choose_method, estimate
+from mutatis.infer.estimate import settings as method_settings
 from mutatis.infer.intervals import bootstrap_standard_errors, robust_credible_interval, shortest_centred_interval
 from mutatis.infer.posterior import Posterior
 from mutatis.measure.data import Dataset
@@ -230,16 +230,20 @@ def _element_labels(name, axes, sets):
     return [f"{name}[{', '.join(c)}]" if c else name for c in combos]
 
 
+def _settings(problem, method: str, options: dict, report) -> dict:
+    """Every setting of a run, which is what its key is made from: the method's settings at their defaults, with the options
+    given over them. Anything added here changes the key of every run already stored."""
+    return {"route": problem.route, "start": problem.start, "method": method, **method_settings(method), **options, "report": list(report)}
+
+
 def run(model: Model, dataset: Dataset, store: str | Path = "results", edits: list[Edit] = (), seed: int = 0, route: str = "auto",
         method: str = "auto", report: tuple[str, ...] = (), **options) -> Result:
     edited = apply_edits(model, edits)
     problem = prepare(edited, dataset, route=route)
     method = choose_method(problem) if method == "auto" else method
-    sampler = SAMPLERS[method]
-    defaults = {k: v.default for k, v in inspect.signature(sampler).parameters.items() if v.default is not inspect.Parameter.empty}
     if method == "exact_regression":
         options = {**options, "report": tuple(report)}  # ranges are computed draw by draw, so the sampler needs the report
-    settings = {"route": problem.route, "start": problem.start, "method": method, **defaults, **options, "report": list(report)}  # every setting
+    settings = _settings(problem, method, options, report)
     folder = Path(store) / run_key(edited, dataset, settings, seed)
     if (folder / "summary.json").exists():
         stored = load_result(folder)

@@ -3,7 +3,7 @@
 For each checked quantity: the error in the posterior mean, in posterior standard deviations; the ratio of the draws'
 standard deviation to the true one; and the Kolmogorov-Smirnov distance between the draws and the true distribution (the
 largest gap between the two cumulative distributions), where the true distribution is known. For targets with separate peaks,
-the share of draws in each peak against its true weight. Draws carry weights (SMC's do); all summaries use them.
+the share of draws in each peak against its true weight. Draws carry weights; all summaries use them.
 
 The criteria, applied to the worst quantity of a run, are fixed here and stated in the report: mean error within 0.1 posterior
 sd, sd ratio within [0.9, 1.1], each peak's weight within 0.05, log evidence within 0.5.

@@ -53,11 +53,11 @@ def flat_truth(name):
 @pytest.mark.parametrize("name", list(EDITS))
 def test_toy_through_the_generic_path_and_an_edit(name, tmp_path):
     dataset = dataset_for(name)
-    base = runs.run(toy(name), dataset, store=tmp_path, n_particles=1000)
+    base = runs.run(toy(name), dataset, store=tmp_path)
     for label, truth in flat_truth(name).items():
         entry = base.summary["parameters"][label]
         assert abs(entry["mean"] - truth) < 4 * entry["sd"], f"{name}: {label} posterior {entry['mean']:.3f} ({entry['sd']:.3f}) misses the truth {truth}"
-    edited = runs.run(toy(name), dataset, store=tmp_path, n_particles=1000, edits=[EDITS[name]])
+    edited = runs.run(toy(name), dataset, store=tmp_path, edits=[EDITS[name]])
     text = runs.compare(base, edited)
     assert EDITS[name].op in text
     print(f"\n{text}")

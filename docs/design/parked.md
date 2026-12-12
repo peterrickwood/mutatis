@@ -17,8 +17,9 @@ together after the demonstrations are done, not before. Item 10 joins them (2026
 
 2. **The default sampler: what was left open when it was settled (raised 2026-11-26; default settled 2026-11-27, decision
    43; parked so that the project moves on).** Settled: the general sampler (decision 41); its data-driven settings (decision
-   42); always a ladder, after the peak search (decision 43). Still open: whether `estimate()`'s automatic choice (exact
-   regression, NUTS for sampled shocks, otherwise SMC) moves to it. Evidence below is from the short suite
+   42); always a ladder, after the peak search (decision 43). Settled 2026-12-12 (decision 104): SMC is removed, and
+   `estimate()`'s automatic choice is the exact formula where it applies, otherwise the general sampler, sampled shocks
+   included (decision 106). Still open: the rest of this item. Evidence below is from the short suite
    (`benchmarks/samplers/results/short-4`, report there) and the small held-out suite (`results/held-out-2`).
    - **An early stop between peaks of unequal width.** On two_peaks_d5 (weights 0.3 and 0.7, the heavier peak narrow), seed
      1 stopped as converged after 1,025 draws per chain, with 2,570 effective draws, and weights 0.25 / 0.75. Seed 0, same

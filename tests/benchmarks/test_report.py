@@ -12,7 +12,7 @@ def _record(target, group, size, method, seed, ok, wrong=False, status="ok", not
          "method": method, "seed": seed, "status": status, "jobs": 2}
     if status != "ok":
         return r | {"error": "Boom: it broke", "posterior_ok": False, "confidently_wrong": False}
-    converged = None if method == "smc" else not not_converged
+    converged = not not_converged
     return r | {"seconds": 12.5, "posterior_ok": ok, "checks_passed": converged, "not_converged": not_converged,
                 "confidently_wrong": wrong,
                 "diagnostics": {"max_rhat": 1.002, "min_ess": 812.0, "divergences": 0, "rungs": 12, "round_trips": 30,
@@ -30,8 +30,7 @@ def _record(target, group, size, method, seed, ok, wrong=False, status="ok", not
                              **({"peak_shares": [0.31, 0.69]} if target.startswith("two_peaks") else {})},
                 "evidence": {"stepping_stones": {"log_value": -3.1, "standard_error": 0.05, "error": -0.1, "ok": True},
                              "bridge": {"error_message": "LinAlgError: singular", "ok": False}}
-                if method in ("default", "ladder") else {"smc": {"log_value": -9.0, "standard_error": None, "error": -6.0, "ok": False}}
-                if method == "smc" else {"bridge": {"log_value": -2.95, "standard_error": 0.02, "error": 0.05, "ok": True}}}
+                if method in ("default", "ladder") else {"bridge": {"log_value": -2.95, "standard_error": 0.02, "error": 0.05, "ok": True}}}
 
 
 class _Checker(HTMLParser):
@@ -59,11 +58,12 @@ def test_report_from_mixed_results(tmp_path):
     rows = []
     for target, group, size in [("normal_means_d2", "Independent normal means", 2), ("normal_means_d10", "Independent normal means", 10),
                                 ("two_peaks_d5", "Two separated peaks", 5)]:
-        for method in ["default", "ladder", "nuts", "smc", "adaptive_random_walk"]:
+        for method in ["default", "ladder", "nuts", "adaptive_random_walk"]:
             for seed in range(2):
                 stopped = method == "ladder" and seed == 1   # stopped at its time limit, draws inaccurate
-                rows.append(_record(target, group, size, method, seed, ok=(method != "smc" or seed == 0) and not stopped,
-                                    wrong=(method == "smc" and seed == 1), not_converged=stopped))
+                rows.append(_record(target, group, size, method, seed, ok=(method != "nuts" or seed == 0) and not stopped,
+                                    wrong=(method == "nuts" and seed == 1), not_converged=stopped))
+    rows.append(_record("normal_means_d2", "Independent normal means", 2, "smc", 0, ok=True))   # a method since removed from the suite
     rows.append(_record("funnel_d10", "Funnel", 10, "nuts", 0, ok=False, status="failed"))
     unknown = _record("gym_eight_schools", "Inference Gym", 10, "default", 0, ok=True)   # true evidence not known
     unknown["true_log_evidence"] = None
@@ -82,3 +82,4 @@ def test_report_from_mixed_results(tmp_path):
     assert "DID NOT CONVERGE" in text and "NOT CONVERGED: time limit of 600 s" in text
     assert "1 in 10,010" in text and "could have been missed" in text
     assert "true value not known" in text and "1 with the true value not known" in text
+    assert "Left out: 1 recorded runs of methods no longer in the suite" in text and "smc" not in text

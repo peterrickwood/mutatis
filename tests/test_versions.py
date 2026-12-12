@@ -167,3 +167,44 @@ def test_draws_in_which_a_quantity_has_no_value_are_counted_and_left_out(monkeyp
     monkeypatch.setattr(runs, "_quantities_at", lambda problem, z, quantities: (jnp.stack([z[0], 2 * z[0]]),))
     stats = runs._summarise_quantities(None, Posterior(draws, np.full(9, 1 / 9), None, "made up"), None, ("anything",))["anything"]
     assert stats["draws"] == 9 and stats["draws_without_a_value"] == 0
+
+
+def test_a_run_s_settings_are_its_method_s_and_do_not_change_unnoticed():
+    """A run's key is made from its settings, so a setting that appears, goes or changes its default gives every stored run
+    another key. The general sampler's are written out here: a change to them is to be decided, not discovered. What a
+    sampler is handed by `estimate()` itself (`HOOKS`) is not a setting."""
+    from mutatis.infer.estimate import HOOKS, settings
+
+    model, dataset = flat_var_and_data()
+    assert runs._settings(prepare(model, dataset), "mcmc", {"max_seconds": 60.0}, ("y[a]",)) == {
+        "route": "read_off", "start": "data", "method": "mcmc", "step": "nuts", "rungs": "decide", "reference": "auto", "replicas": "auto", "starts": "search",
+        "precision": 0.05, "max_seconds": 60.0, "initial_rungs": 8, "max_rungs": 64, "hmc_max_steps": 10, "random_walk_steps": 10, "target_acceptance": None,
+        "dense_limit": 200, "processes": "auto", "report": ["y[a]"]}
+    assert settings("peak") == {"n_draws": 2000, "max_seconds": 600.0, "processes": 1}
+    assert settings("exact_regression") == {"n_draws": 4000, "report": (), "max_tries": 10_000}
+    assert HOOKS == ("counted",) and not set(HOOKS) & set(settings("mcmc"))
+
+
+def test_a_setting_the_method_does_not_have_is_an_error(tmp_path, capsys):
+    """In code and on the command line, where settings are given by options of their own and by --set NAME=VALUE."""
+    import yaml
+
+    from mutatis.__main__ import main
+    from mutatis.infer.estimate import SettingError
+    from mutatis.spec.yaml_io import dump_model
+
+    model, dataset = flat_var_and_data()
+    with pytest.raises(SettingError, match="the method exact_regression has no setting rungs; its settings are max_tries, n_draws, report"):
+        runs.run(model, dataset, store=tmp_path / "store", rungs=1)
+    (tmp_path / "model.yaml").write_text(dump_model(model)); dataset.write_csv(tmp_path / "data.csv")
+    command = ["run", str(tmp_path / "model.yaml"), "--data", str(tmp_path / "data.csv"), "--store", str(tmp_path / "store")]
+    assert main(command + ["--rungs", "1", "--set", "step=hmc"]) == 2
+    assert "the method exact_regression has no setting rungs, step" in capsys.readouterr().err
+    assert not (tmp_path / "store").exists() or not list((tmp_path / "store").iterdir())      # nothing was estimated or stored
+    assert main(command + ["--draws", "300", "--set", "max_tries=50"]) == 0
+    (stored,) = (tmp_path / "store").iterdir()
+    given = runs.load_result(stored).run["settings"]
+    assert given["n_draws"] == 300 and given["max_tries"] == 50
+    for wrong in (["--draws", "300", "--set", "n_draws=200"], ["--set", "n_draws"], ["--set", "=3"]):
+        with pytest.raises(SystemExit):
+            main(command + wrong)

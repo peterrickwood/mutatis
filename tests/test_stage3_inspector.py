@@ -3,8 +3,8 @@
 Run: .venv/bin/python -m pytest -m slow -s tests/test_stage3_inspector.py
 
 Every model is estimated through the one generic `run` into one results store, with short runs where the default would take
-long: Read (2022) under Restriction (1), conventionally and as ranges (1,000 exact draws each); Herbst and Schorfheide's model by
-SMC with 500 particles; every toy in tests/models by SMC with 300 particles (except those in CANNOT_SAMPLE, stored from prior
+long: Read (2022) under Restriction (1), conventionally and as ranges (1,000 exact draws each); Herbst and Schorfheide's model and
+every toy in tests/models by the general sampler with a ten-minute limit (except those in CANNOT_SAMPLE, stored from prior
 draws, with the reason given there). Then, for every run, the inspector's answers must be
 complete (every equation as mathematics, a posterior and, where proper, a prior for every estimated element, a fitted median and
 band for every observed series in every period, the reported quantities), and the server must answer on every page.
@@ -54,12 +54,12 @@ def stored(tmp_path_factory):
     timed("read2022", lambda: runs.run(model, data, store=store, edits=restriction, report=report, n_draws=1000))
     timed("read2022 ranges", lambda: runs.run(model, data, store=store, edits=restriction + load_edit_file(read / "edits" / "ranges.yaml"), report=report, n_draws=1000))
     hs = DEMOS / "herbst_schorfheide2016"
-    timed("herbst_schorfheide2016", lambda: runs.run(load_model((hs / "model.yaml").read_text()), load_manifest(hs / "data.yaml"), store=store, method="smc", n_particles=500))
+    timed("herbst_schorfheide2016", lambda: runs.run(load_model((hs / "model.yaml").read_text()), load_manifest(hs / "data.yaml"), store=store, method="mcmc", max_seconds=600.0))
     for name in TOYS:
         if name in CANNOT_SAMPLE:
             timed(name, lambda: store_draws(store / name, toy(name), toy_data(name, periods=80), n=1000))
             continue
-        timed(name, lambda: runs.run(toy(name), toy_data(name, periods=80), store=store, method="smc", n_particles=300))
+        timed(name, lambda: runs.run(toy(name), toy_data(name, periods=80), store=store, method="mcmc", max_seconds=600.0))
     print("\n   seconds to estimate and store: " + ", ".join(f"{k} {v:.0f}" for k, v in seconds.items()))
     return store, keys
 

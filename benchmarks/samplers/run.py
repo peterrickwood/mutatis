@@ -1,7 +1,7 @@
 """The benchmark's suites and schedule: which runs, in how many parallel processes, resuming from results already recorded.
 
 Suites:
-- `short` (the default): a representative subset that covers every kind of target at a spread of sizes, the four main
+- `short` (the default): a representative subset that covers every kind of target at a spread of sizes, the three main
   methods with two seeds. Sized to finish in about an hour on an 8-core machine.
 - `long`: every target and size (including larger ones), all methods, more seeds; and the held-out Inference Gym targets
   (`pip install -e ".[benchmarks]"`), with the main methods only.
@@ -74,7 +74,7 @@ class Suite:
 
 
 SHORT = Suite(
-    "short", "every kind of target at a spread of sizes, leaving out the most expensive; the four main methods with 2 seeds; "
+    "short", "every kind of target at a spread of sizes, leaving out the most expensive; the three main methods with 2 seeds; "
     "MCMC time limit 600 s per run",
     main_targets=("normal_means_d2", "normal_means_d10", "normal_means_d50", "correlated_normal_d10_c100", "correlated_normal_d10_c10000",
                   "scales_d20", "two_peaks_d1", "two_peaks_d5", "two_peaks_d20", "two_equal_peaks_d5", "two_equal_peaks_d20", "banana_d2_strong", "banana_d10_mild", "funnel_d10",
@@ -87,8 +87,8 @@ SHORT = Suite(
 
 OURS = tuple(t for t in TARGETS if t not in GYM)
 LONG = Suite(
-    "long", "every target and size, including larger ones; the four main methods with 8 seeds; the four variants with 4 seeds "
-    "on every target; the held-out Inference Gym targets with the four main methods and 4 seeds; MCMC time limit 3 hours per run",
+    "long", "every target and size, including larger ones; the three main methods with 8 seeds; the four variants with 4 seeds "
+    "on every target; the held-out Inference Gym targets with the three main methods and 4 seeds; MCMC time limit 3 hours per run",
     main_targets=OURS, main_seeds=8, variant_targets=OURS, variant_seeds=4, max_seconds=3 * 3600.0, timeout=4 * 3600.0,
     held_out_targets=tuple(GYM), held_out_seeds=4)
 

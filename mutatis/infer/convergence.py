@@ -6,6 +6,15 @@ BlackJAX's JAX versions compile afresh, about 11 s a call run eagerly and 7 s un
 dominated the run time on cheap targets. NumPy needs no compilation.
 
 All functions take draws of shape (chains, draws, unknowns) and return one value per unknown.
+
+`counted_diagnostics` gives the same three numbers for a subset of the draws: those that `counted` (chains, draws) marks.
+It is for draws that are sampled from one distribution and then kept only where a condition holds (the specification's
+restrictions, decision 105): what must have converged is the kept draws, and a chain can pass every test on all its draws
+while holding few that are kept. The mean of a quantity f over the counted draws is a ratio of two chain averages,
+mean(counted f) / mean(counted). Its variance is, to first order, that of the chain average of y = counted (f - m), with m
+the counted mean, divided by the squared share counted; and the variance of y is the share counted times the variance of f
+among the counted draws. So the effective number of counted draws is (share counted) x (effective sample size of y), and
+the chains agree about the counted draws when they agree about y. With every draw counted these are the plain diagnostics.
 """
 
 import numpy as np
@@ -103,3 +112,35 @@ def tail_ess(draws: np.ndarray, prob: float = 0.90) -> np.ndarray:
     low, high = np.quantile(flat, (1.0 - prob) / 2.0, axis=0), np.quantile(flat, (1.0 + prob) / 2.0, axis=0)
     ess = np.minimum(effective_sample_size((x <= low).astype(float)), effective_sample_size((x >= high).astype(float)))
     return np.where(np.any(np.isnan(x), axis=(0, 1)), np.nan, ess)
+
+
+def _centred_where_counted(values: np.ndarray, counted: np.ndarray) -> np.ndarray:
+    """counted x (values - their mean over the counted draws): zero at the draws not counted."""
+    return np.where(counted[..., None], values - values[counted].mean(axis=0), 0.0)
+
+
+def counted_ess(values: np.ndarray, counted: np.ndarray) -> np.ndarray:
+    """The effective sample size of the mean of `values` (chains, draws, unknowns) over the draws that `counted`
+    (chains, draws) marks: the share counted times the effective sample size of counted x (values - counted mean)."""
+    values, counted = np.asarray(values, dtype=float), np.asarray(counted, dtype=bool)
+    return counted.mean() * effective_sample_size(_centred_where_counted(values, counted))
+
+
+def counted_diagnostics(draws: np.ndarray, counted: np.ndarray, prob: float = 0.90) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(split R-hat, bulk effective sample size, tail effective sample size) of the counted draws: `split_rhat`, `bulk_ess`
+    and `tail_ess` with ranks, the median and the tail quantiles taken among the counted draws. At least one draw must be
+    counted."""
+    x, c = _split(np.asarray(draws, dtype=float)), _split(np.asarray(counted, dtype=bool)[..., None])[..., 0]
+    inside = x[c]                                                         # (counted draws, unknowns)
+
+    def among_counted(values):                                            # rank-normalised among the counted draws; zero elsewhere
+        out = np.zeros_like(x)
+        out[c] = _rank_normalise(values[None])[0]
+        return out
+
+    scores = among_counted(inside)
+    spread = among_counted(np.abs(inside - np.median(inside, axis=0)))
+    rhat = np.maximum(_potential_scale_reduction(_centred_where_counted(scores, c)), _potential_scale_reduction(_centred_where_counted(spread, c)))
+    low, high = np.quantile(inside, (1.0 - prob) / 2.0, axis=0), np.quantile(inside, (1.0 + prob) / 2.0, axis=0)
+    tail = np.minimum(counted_ess((x <= low).astype(float), c), counted_ess((x >= high).astype(float), c))
+    return rhat, counted_ess(scores, c), np.where(np.any(np.isnan(x), axis=(0, 1)), np.nan, tail)

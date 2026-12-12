@@ -3,29 +3,36 @@
 - Improper priors (flat or Jeffreys), or parameters with no prior: the exact regression formula, if the model qualifies.
 - A rotation with no prior that the likelihood ignores, with proper priors on everything else, in a model the formula does not
   cover: the default sampler for the rest, then ranges over the rotation for each draw (`mutatis.infer.restricted`).
-- Shocks sampled as unknowns: NUTS chains. SMC is not reliable with that many unknowns (risk experiment 1, PLAN.md).
-- Otherwise: sequential Monte Carlo, which copes with several peaks and gives the evidence.
+- Restrictions on what a sampler estimates: the sampler is given the problem without them, and the draws where they hold are
+  kept (`_where_restrictions_hold`; decision 105). The exact formula does the same itself.
+- Otherwise: `mcmc`, the general sampler (a peak search, chains started at the peaks, a tempering ladder when there are
+  several, convergence tests; see `mutatis.infer.mcmc`). It is one sampler with settings, not several methods: for
+  example `rungs=1, starts="prior"` is plain chains from prior draws (decision 106).
 
-A method can also be forced: any name in `SAMPLERS`, including `mcmc`, the general sampler (step rule, tempering ladder,
-replicas, checks; see `mutatis.infer.mcmc`), and `peak`, that sampler's peak search alone with the normal approximation at the
-peaks it certifies (quick; the only method besides `mcmc` that takes flat priors where the exact formula does not apply).
+A method can also be forced: any name in `SAMPLERS`, including `peak`, the general sampler's peak search alone with the normal
+approximation at the peaks it certifies (quick; the only method besides `mcmc` that takes flat priors where the exact formula
+does not apply).
 """
+
+import inspect
 
 import jax
 import numpy as np
 
 from mutatis import _jax_config  # noqa: F401
-from mutatis.infer.mcmc import mcmc, nuts, peak
+from mutatis.infer.mcmc import mcmc, peak
 from mutatis.infer.posterior import Posterior
 from mutatis.infer.regression import NotApplicable, regression_posterior
 from mutatis.infer.restricted import ranges_posterior
-from mutatis.infer.smc import smc
+from mutatis.numerics.batching import in_batches
 
-SAMPLERS = {"smc": smc, "nuts": nuts, "mcmc": mcmc, "exact_regression": regression_posterior, "peak": peak}
+RESTRICTIONS_AT_ONCE = 100   # draws whose restrictions are evaluated in one compiled call
+HOOKS = ("counted",)         # arguments of a sampler that `estimate()` itself supplies (a function): not settings a caller gives or a run records
+SAMPLERS = {"mcmc": mcmc, "exact_regression": regression_posterior, "peak": peak}
 
 
 def choose_method(problem) -> str:
-    return "exact_regression" if not problem.proper else "nuts" if problem.route == "sample" else "smc"
+    return "exact_regression" if not problem.proper else "mcmc"
 
 
 def _together(problem, parts, posteriors, key) -> Posterior:
@@ -63,14 +70,55 @@ def _together(problem, parts, posteriors, key) -> Posterior:
     return Posterior(particles, np.full(n, 1.0 / n), None, posteriors[0].method, diagnostics)
 
 
+def _where_restrictions_hold(problem, sampler, key, **options) -> Posterior:
+    """The posterior under the specification's restrictions: `sampler`'s draws from the problem without them, kept where
+    they hold. Those are draws from the restricted posterior, because where the restrictions hold the two densities are the
+    same function. A sampler that takes `counted` judges its convergence on the draws that will be kept. The share kept is
+    reported as `plausibility`, as by the exact formula. The peak the sampler reports is that of the problem without
+    restrictions: it is reported only if it meets them (then it is the restricted posterior's peak too). The sampler's
+    chains and ladder are not passed on: they belong to the problem without restrictions, and the evidence step
+    (`mutatis.infer.evidence`) would take them for this one's."""
+    meets = in_batches(problem.meets_restrictions, RESTRICTIONS_AT_ONCE)
+    if "counted" in inspect.signature(sampler).parameters:
+        options = {**options, "counted": meets}
+    sampled = sampler(problem.with_fixed({}, apply_restrictions=False), key, **options)
+    kept = meets(sampled.particles)
+    if not kept.any():
+        raise ValueError(f"none of the {len(kept)} draws satisfies the restrictions")
+    diagnostics = {k: v for k, v in sampled.diagnostics.items() if k not in ("chains", "ladder")}
+    notes = [f"{int(kept.sum())} of {len(kept)} draws meet the restrictions and are kept"]
+    if diagnostics.get("peak") is not None and not meets(np.asarray(diagnostics["peak"])[None])[0]:
+        diagnostics = {k: v for k, v in diagnostics.items() if k not in ("peak", "peak_log_density")}
+        notes.append("the peak found does not meet them, so no peak is reported")
+    diagnostics |= {"plausibility": float(kept.mean()), "draws_sampled": len(kept), "status": "; ".join([str(diagnostics.get("status")), *notes])}
+    particles = np.asarray(sampled.particles)[kept]
+    return Posterior(particles, np.full(len(particles), 1.0 / len(particles)), None, sampled.method, diagnostics)
+
+
 def _ranges_apply(problem) -> bool:
     return bool(problem.no_prior_unknowns) and all(u.prior.proper for u in problem.parameter_unknowns)
 
 
+class SettingError(ValueError):
+    """An option given to a method that has no such setting."""
+
+
+def settings(method: str) -> dict:
+    """The settings of a method (a name in `SAMPLERS`) and their defaults."""
+    return {k: v.default for k, v in inspect.signature(SAMPLERS[method]).parameters.items() if v.default is not inspect.Parameter.empty and k not in HOOKS}
+
+
 def estimate(problem, key, method: str = "auto", **options) -> Posterior:
+    """Draws from the posterior of `problem`, by `method` with `options` over its default settings. An option the method does
+    not take is an error."""
     chosen = choose_method(problem) if method == "auto" else method
     if chosen not in SAMPLERS:
         raise ValueError(f"unknown method {chosen!r}: use auto or one of {', '.join(SAMPLERS)}")
+    taken = set(settings(chosen))
+    if chosen != "exact_regression" and _ranges_apply(problem):   # the ranges step's own settings, beside the sampler's
+        taken |= set(inspect.signature(ranges_posterior).parameters) - {"problem", "key", "sampler", "options"}
+    if set(options) - taken:
+        raise SettingError(f"the method {chosen} has no setting {', '.join(sorted(set(options) - taken))}; its settings are {', '.join(sorted(taken))}")
     parts = problem.components() if chosen != "exact_regression" and hasattr(problem, "components") else [problem]
     if len(parts) > 1:   # independent parts, each estimated alone (the exact formula already works block by block)
         keys = jax.random.split(key, len(parts) + 1)
@@ -85,4 +133,6 @@ def estimate(problem, key, method: str = "auto", **options) -> Posterior:
                                 "The methods peak and mcmc take improper priors; ask for one by name") from None
     if _ranges_apply(problem):
         return ranges_posterior(problem, key, SAMPLERS[chosen], **options)
+    if getattr(problem, "restrictions", None):
+        return _where_restrictions_hold(problem, SAMPLERS[chosen], key, **options)
     return SAMPLERS[chosen](problem, key, **options)

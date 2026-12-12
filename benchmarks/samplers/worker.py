@@ -73,8 +73,6 @@ def run_one(target_name: str, method_name: str, seed: int, max_seconds: float = 
     record["diagnostics"] = {k: _plain(diagnostics[k]) for k in DIAGNOSTICS if k in diagnostics}
     if "swap_acceptance" in diagnostics and diagnostics["swap_acceptance"] is not None and len(diagnostics["swap_acceptance"]):
         record["diagnostics"]["min_swap_acceptance"] = float(np.min(diagnostics["swap_acceptance"]))
-    if method.kind == "smc":
-        record["diagnostics"]["stages"] = len(diagnostics.get("temperatures", ())) - 1
     record["accuracy"] = accuracy(target, np.asarray(posterior.particles), np.asarray(posterior.weights))
     record["evidence"] = {}
     for name, estimate in m.evidence_estimates(method, target, posterior, key_evidence).items():
@@ -83,7 +81,7 @@ def run_one(target_name: str, method_name: str, seed: int, max_seconds: float = 
         else:
             value, se, seconds = estimate
             record["evidence"][name] = evidence_accuracy(value, se, target.reference.log_evidence) | {"seconds": seconds}
-    # converged: the method's own convergence tests were met (None: the method has none, as SMC). A run that stopped at its
+    # converged: the method's own convergence tests were met (None: the method has none). A run that stopped at its
     # time limit is "not converged": its results are shown, flagged as suspect, and never counted as confidently wrong.
     checks_passed = record["diagnostics"].get("converged")
     ok = record["accuracy"]["posterior_ok"]

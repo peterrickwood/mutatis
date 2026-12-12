@@ -1448,3 +1448,96 @@ long sampling run would be faster with more threads in the main process, which o
 Checked: `tests/test_jax_config.py` (the library itself is asked for its thread count: one by default, a given setting
 kept, a warning when it was loaded first). Alternatives: the `threadpoolctl` package, which sets the count at run time
 whatever the order of imports (a new dependency); leaving it to whoever starts a run (the stall above).
+
+**104. Sequential Monte Carlo is removed; the automatic choice is the general sampler (2026-12-12; decided by Peter).**
+`mutatis/infer/smc.py` is gone, with the method name `smc`, the command line's `--particles`, and the SMC column of the
+sampler benchmark (`benchmarks/samplers`). Where the automatic choice was SMC (proper priors, shocks not sampled) it is
+now `mcmc`, the general sampler; the exact regression formula (improper priors, where it applies) and NUTS chains from
+prior draws (shocks sampled as unknowns) are chosen as before. Why: no result of any demonstration came from SMC (every
+stored run is the exact formula, `mcmc` or `peak`); it was dropped as a candidate for the default on 2026-11-27, after
+being confidently wrong on 13 of 34 runs of the short benchmark suite at 2,000 particles, with errors that did not shrink
+at ten times the particles (parked item 2); it has no convergence test of its own; and yet the automatic choice still
+led to it. A method that is not needed and is worse than what is used has no place in the package. What goes with it:
+the log marginal likelihood as a by-product of a run. No remaining sampler sets it, so a stored run's summary and the
+comparison of two runs say it is not defined, as they already did for every `mcmc` run; it is computed from the draws
+by `mutatis.infer.evidence` (stepping stones with a ladder, bridge sampling without), a separate, optional step, left
+as it is for now. Results stored by SMC can still be read (a posterior is draws with weights, as before), and the
+benchmark's recorded SMC runs stay in its result files; a report written from them leaves them out and says how many.
+Tests that used SMC as their sampler or as a reference now use NUTS chains (`tests/infer/test_restrictions.py`, one test
+of `tests/infer/test_mcmc.py`); its calibration test went with it (NUTS's and the general sampler's remain). **What
+this lost, found on removal:** a posterior cut by a restriction on a quantity, in a model the exact formula does not
+cover, when the restriction removes most of the posterior. In the medium test of that case in
+`tests/infer/test_restrictions.py` (the forward-looking toy; the restriction keeps 5% of the plain posterior, a thin
+strip along the restriction's edge) SMC passed in under 3 minutes; NUTS chains from prior draws had R-hat 1.19 after
+240 s, and the general sampler had not converged after 300 s. Decision 105 is the answer. Not
+removed: the weights of a posterior, which every remaining sampler sets equal; they are part of what a posterior is
+(stored with each run, used when draws are picked or averaged), so dropping them is a change of contract, not dead
+code. Alternatives: keep SMC as a named method only (still something to maintain that nothing uses); keep it in the
+benchmark alone as a baseline (the comparison is on record).
+
+**105. A sampler's draws are kept where the restrictions hold; its convergence is judged on the kept draws (2026-12-12;
+decided by Peter).** Changes how decision 104's remaining samplers meet the specification's restrictions. Before, a
+sampler was given the prior cut off where a restriction fails (log prior minus infinity), so its chains had to stay
+inside the allowed region at every step. Chains that move by gradients do that badly when the restriction cuts away
+most of the posterior: what is left is a thin strip against a hard edge, steps that cross the edge are thrown away,
+and the step length shrinks until the chain crawls (the case of decision 104: effective sample size 16 after 240 s).
+Now `estimate()` gives the sampler the problem without its restrictions and keeps the draws where they hold
+(`_where_restrictions_hold`), as the exact regression formula already did. The kept draws are draws from the
+restricted posterior, because where the restrictions hold the two densities are the same function. The share kept is
+reported as `plausibility`, as by the exact formula. Three things go with it. (1) **Convergence is judged on the kept
+draws.** `mcmc` and `nuts` take `counted`, a function saying which draws the caller will use, and apply R-hat and the
+bulk and tail effective sample sizes to those (`mutatis.infer.convergence.counted_diagnostics`; the effective number of
+counted draws is the share counted times the effective sample size of the series "counted x (value - counted mean)"),
+so sampling goes on until the kept draws are enough. Without that a run can pass every test and hold too few kept
+draws: on the test case, 641 effective draws in all and 75 among the kept. (2) **The peak** a sampler reports is the
+unrestricted problem's. It is reported only if it meets the restrictions, when it is the restricted posterior's peak
+too; otherwise none is, and the status says so. (3) **The chains and ladder** the sampler stores are not passed on,
+since they belong to the unrestricted problem and the evidence step would take them for the restricted one's. The
+truncated prior stays in the posterior problem (`log_prior`, `draw_prior`), for prior draws and for anything given the
+problem directly. Measured on the test case (2026-12-12, one CPU): NUTS chains 195 s to convergence with 1,102 kept
+draws, the general sampler 155 s with 1,070; the mean impact response 1.7097 and 1.7101 against 1.7097 (standard error
+0.0002) from 400,000 prior draws weighted by the likelihood, which is the medium test's reference now. Cost: the draws
+outside the allowed region are made and thrown away, 95% of them there; a restriction that keeps a far smaller share
+would need far more draws than is practical. Alternatives: soften the restriction outside the allowed region only,
+sample that, and keep the draws inside (exact, and it raises the share kept, from 5% to 36% at the best width tried, but
+the extra kept draws were mostly copies of each other and it was no faster per effective draw than plain keeping; it is
+the same mechanism with one more setting, to add if a restriction that keeps very little calls for it); two runs, the
+second lengthened by the share kept (no change to the sampler, the first run wasted); bring SMC back for this case.
+
+**106. One sampler with settings: `nuts` is no longer a method (2026-12-12; decided by Peter).** Completes decision
+104. The method `nuts` was the general sampler called with three settings (no peak search, never a ladder, 4 chains
+from prior draws), offered under a second name and chosen automatically when shocks are sampled as unknowns. That rule
+dated from when the alternative was SMC, which was wrong with that many unknowns (risk experiment 1). The name and the
+rule are gone: the methods are `mcmc`, `peak` and the exact formula, and the automatic choice is the exact formula
+where it applies and `mcmc` otherwise. Plain chains are a setting of `mcmc` (`rungs=1, starts="prior"`), as the
+benchmark's "nuts" entry always was. Why: one mechanism with settings is easier to reason about and to maintain than
+two names for it, and the general sampler's extras (the peak search, the ladder when chains disagree) are what guard
+against a wrong answer from several peaks. Measured before the change (2026-12-12, the hidden-level toy with every
+shock sampled, 53 and 203 unknowns, two seeds each, 600 s limit, suite precision): the general sampler at its defaults
+was accurate and converged on all four runs, without a ladder, in 35 to 39 s; plain chains in 19 to 30 s. The
+difference is the peak search (8 to 9 s at 53 unknowns, where no climb ended at a certified peak; skipped above 200
+unknowns) and Pathfinder's starting points (12 to 13 s). The search's free share is 1% of the time limit, so this
+overhead grows with the limit, not with the model. Not done: the settings are not yet offered on the command line,
+which takes only the method, the number of draws and the time limit; that belongs with the "effort" setting still
+under discussion. Alternative: keep the automatic rule for sampled shocks until more sampled-shocks models have been
+tried (the evidence is one toy at two sizes).
+
+**107. A method's settings can be given on the command line; one it does not have is an error; what `estimate()` hands
+a sampler is not a setting (2026-12-12; decided by Peter).** Follows decision 106, which left the general sampler's
+settings out of reach of `python -m mutatis`. (1) `run` and `attribute` take the settings a user would reasonably change
+as options of their own (`--starts`, `--rungs`, `--replicas`, `--precision`, `--processes`, beside `--max-seconds` and
+`--draws`), and any setting of any method as `--set NAME=VALUE`, which may be repeated (the specialist ones: the step
+rule, the ladder's reference and sizes, the acceptance target, the limit for a full mass matrix). A setting given twice
+is refused. (2) `estimate()` refuses an option the chosen method does not have (`SettingError`, naming the method's
+settings), before anything is estimated or stored; the command line prints the message and exits with status 2.
+Before, such an option failed inside the sampler as an unexpected argument. (3) `mutatis.infer.estimate.settings(method)`
+is the one statement of a method's settings and their defaults, used for that check and for a run's recorded settings,
+from which its key is made (decision 102). It leaves out `HOOKS`: arguments `estimate()` itself supplies, at present
+`counted` (decision 105). Without that, `counted` had entered every run's settings the day it was added, and all 19
+stored runs would have had other keys; found before anything was re-run, and
+`test_a_run_s_settings_are_its_method_s_and_do_not_change_unnoticed` now writes the general sampler's settings out, so
+that the next change to them is decided and not discovered. Not settled here: whether the numbers fixed in the sampler's
+code (the R-hat limit, the tail effective sample size, the number of climbs of the peak search and its share of the
+time) become settings too, and whether `processes`, which changes how the work is spread and not what is estimated,
+should be part of a run's key. Alternative: an option for each of the 14 settings (a long help text for settings few
+will touch).

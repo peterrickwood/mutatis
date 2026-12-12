@@ -1,8 +1,7 @@
 """The benchmark report: one self-contained HTML file, charts drawn as inline SVG, no external resources.
 
-Colours follow the dataviz reference palette: categorical slots 1 to 3 (blue, orange, aqua) for the three MCMC methods, and a
-neutral grey for SMC, the baseline (no fourth hue passed the all-pairs checks beside these three; the grey passes them, light
-#5a5a5a and dark #c4c4c4, checked with the palette validator). Two light-mode hues are below 3:1 contrast, so every series also
+Colours follow the dataviz reference palette: categorical slots 1 to 3 (blue, orange, aqua) for the three main methods. Two
+light-mode hues are below 3:1 contrast, so every series also
 has its own marker shape and every number is also in a table. Pass and fail use the status colours, always with an icon and a
 word; runs that stopped at their time limit carry a red "DID NOT CONVERGE" badge.
 """
@@ -19,22 +18,22 @@ import numpy as np
 from benchmarks.samplers.methods import MAIN, METHODS
 from benchmarks.samplers.metrics import EVIDENCE_LIMIT, MEAN_ERROR_LIMIT, PEAK_WEIGHT_LIMIT, SD_RATIO_RANGE
 
-SERIES = {"default": 1, "ladder": 2, "nuts": 3, "smc": 4}
-SHAPES = {"default": "circle", "ladder": "diamond", "nuts": "square", "smc": "triangle"}
-EVIDENCE_LABEL = {"stepping_stones": "stepping stones", "bridge": "bridge sampling", "smc": "SMC's own"}
+SERIES = {"default": 1, "ladder": 2, "nuts": 3}
+SHAPES = {"default": "circle", "ladder": "diamond", "nuts": "square"}
+EVIDENCE_LABEL = {"stepping_stones": "stepping stones", "bridge": "bridge sampling"}
 
 CSS = """
 :root { color-scheme: light;
   --page: #f9f9f9; --surface-1: #ffffff; --text-primary: #191919; --text-secondary: #666666; --grid: #e7e7e7; --axis: #c2c2c2;
-  --border: rgba(11,11,11,0.10); --series-1: #257de0; --series-2: #f47230; --series-3: #00b894; --series-4: #5a5a5a;
+  --border: rgba(11,11,11,0.10); --series-1: #257de0; --series-2: #f47230; --series-3: #00b894;
   --good: #0aac23; --warning: #fbb315; --critical: #dc3c3d; --good-text: #006c10; --critical-text: #b3261e; }
 @media (prefers-color-scheme: dark) { :root:where(:not([data-theme="light"])) { color-scheme: dark;
   --page: #0b0b0b; --surface-1: #191919; --text-primary: #efefef; --text-secondary: #9c9c9c; --grid: #303030; --axis: #474747;
-  --border: rgba(255,255,255,0.10); --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --series-4: #c4c4c4; --good-text: #53c556;
+  --border: rgba(255,255,255,0.10); --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --good-text: #53c556;
   --critical-text: #eb6263; } }
 :root[data-theme="dark"] { color-scheme: dark;
   --page: #0b0b0b; --surface-1: #191919; --text-primary: #efefef; --text-secondary: #9c9c9c; --grid: #303030; --axis: #474747;
-  --border: rgba(255,255,255,0.10); --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --series-4: #c4c4c4; --good-text: #53c556;
+  --border: rgba(255,255,255,0.10); --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --good-text: #53c556;
   --critical-text: #eb6263; }
 body { background: var(--page); color: var(--text-primary); font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
   margin: 0; padding: 24px 16px; line-height: 1.45; }
@@ -56,7 +55,7 @@ svg .label { fill: var(--text-primary); font-size: 11px; }
 svg .grid { stroke: var(--grid); stroke-width: 1; } svg .axis { stroke: var(--axis); stroke-width: 1; }
 svg .limit { stroke: var(--critical); stroke-width: 1; opacity: 0.7; }
 .s1 { fill: var(--series-1); stroke: var(--series-1); } .s2 { fill: var(--series-2); stroke: var(--series-2); }
-.s3 { fill: var(--series-3); stroke: var(--series-3); } .s4 { fill: var(--series-4); stroke: var(--series-4); }
+.s3 { fill: var(--series-3); stroke: var(--series-3); }
 .nc { display: inline-block; border-radius: 4px; padding: 0 6px; font-weight: 700; background: var(--critical); color: #ffffff; }
 svg .line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
 svg .mark { stroke: var(--surface-1); stroke-width: 2; }
@@ -219,9 +218,7 @@ def _one_in(d: dict) -> str:
 
 
 def _evidence_name(r: dict) -> str:
-    """The estimate charted for a run: SMC's own; stepping stones when the run had a ladder; bridge sampling otherwise."""
-    if r["method"] == "smc":
-        return "smc"
+    """The estimate charted for a run: stepping stones when the run had a ladder; bridge sampling otherwise."""
     return "stepping_stones" if (r.get("evidence", {}).get("stepping_stones") or {}).get("log_value") is not None else "bridge"
 
 
@@ -267,7 +264,7 @@ def _summary(results: list[dict], methods: list[str]) -> str:
             f'<td class="l">{"<br>".join(ev) or "–"}</td>'
             f'<td>{_num(float(np.median(seconds)), 1) if seconds else "–"}</td><td>{_num(float(np.sum(seconds)), 0) if seconds else "–"}</td>'
             f'<td>{_num(int(np.median(grads))) if grads else "–"}</td>'
-            f'<td>{"–" if METHODS[m].kind == "smc" else f"{ladders}/{len(ok)}"}</td></tr>')
+            f'<td>{ladders}/{len(ok)}</td></tr>')
     return ('<table><tr><th class="l">Method</th><th>Converged and accurate</th><th>Confidently wrong</th><th class="l">Did not '
             'converge</th><th>Crashed</th><th class="l">Evidence within 0.5</th><th>Median seconds</th><th>Total seconds</th>'
             '<th>Median gradient evaluations</th><th>Runs with a ladder</th></tr>' + "".join(rows) + "</table>")
@@ -335,7 +332,7 @@ def _detail(results: list[dict], target: str, info: dict) -> str:
         else:
             status = '<span class="pass">✓ accurate</span>' if r["posterior_ok"] else (
                 f'<span class="fail">✗ {"confidently wrong" if r.get("confidently_wrong") else "inaccurate, flagged"}</span>')
-        choices = "–" if r["method"] == "smc" else (
+        choices = (
             f'{_e(d.get("peak_search") or "–")}<br>'
             f'{"ladder: " + _e(d.get("ladder_reason")) if d.get("ladder_used") else "no ladder"}'
             f'<br>{_num(d.get("replicas"))} chains, {_num(d.get("draws_per_chain"))} draws each')
@@ -359,7 +356,8 @@ def _detail(results: list[dict], target: str, info: dict) -> str:
 
 
 def write(run_dir: Path) -> Path:
-    results = _load(run_dir)
+    recorded = _load(run_dir)
+    results = [r for r in recorded if r["method"] in METHODS]   # runs of a method since removed from the suite stay in the file, and out of the report
     info = {}
     for r in results:
         if "group" in r:
@@ -383,7 +381,8 @@ def write(run_dir: Path) -> Path:
              f"<div class='card'><p><b>Suite:</b> {_e(suite)}: {_e(run_info.get('description', ''))}.</p>"
              f"<p><b>Size:</b> {len(results)} runs recorded of {run_info.get('planned_runs', len(results))} planned ({len(ok)} completed): "
              f"{len(methods)} methods on {len(targets)} targets; seeds per method: "
-             + ", ".join(f"{_e(m)} {len(seeds[m])}" for m in methods) + ".</p>"
+             + ", ".join(f"{_e(m)} {len(seeds[m])}" for m in methods) + "."
+             + (f" Left out: {len(recorded) - len(results)} recorded runs of methods no longer in the suite." if len(recorded) > len(results) else "") + "</p>"
              f"<p><b>Wall time:</b> {_num(wall / 60, 1) + ' minutes' if wall else 'not recorded'} for the whole suite"
              + (" (" + "; ".join(f"{s_['runs']} runs from {s_['start']} to {s_['end']}" for s_ in run_info.get("sessions", [])) + ")"
                 if len(run_info.get("sessions", [])) > 1 else "")
@@ -409,9 +408,7 @@ def write(run_dir: Path) -> Path:
         "wrong</b> when it is inaccurate although its convergence tests were met. The default first searches for peaks "
         "by climbing from many prior draws; every run states the search's detection limit: a peak reached from fewer than "
         "1 in M prior draws could have been missed. A run with the limit stated but a peak missed below it is not a failure of "
-        "the search, only of what it can promise. SMC does a fixed amount of work and has no "
-        "convergence test of its own, so every inaccurate SMC run counts as confidently wrong. Hover over a cell or marker for "
-        "details.</p>")
+        "the search, only of what it can promise. Hover over a cell or marker for details.</p>")
 
     parts.append("<h2>Summary</h2><div class='card'>" + _summary(results, methods) + "</div>")
     parts.append("<h2>Accuracy by target</h2><p>Seeds accurate out of seeds run. Hover over a cell for what failed.</p>"
@@ -429,7 +426,7 @@ def write(run_dir: Path) -> Path:
                  dot_plot(rows, spread, "worst |log(sd ratio)| (log scale)", 1e-3, -math.log(SD_RATIO_RANGE[0]), "criterion") + "</div>")
     ev = {m: {t: [_abs_evidence_error(r, _evidence_name(r)) for r in ok if r["method"] == m and r["target"] == t] for t in rows} for m in main}
     parts.append("<h2>Error in the evidence, every target</h2><p>|estimated − true log evidence|: stepping stones for runs with a "
-                 "ladder, bridge sampling for runs without, SMC's own estimate for SMC. The red line is the criterion.</p><div class='card'>"
+                 "ladder, bridge sampling for runs without. The red line is the criterion.</p><div class='card'>"
                  + _legend(main) + dot_plot(rows, ev, "|error in log evidence| (log scale)", 1e-3, EVIDENCE_LIMIT, "criterion") + "</div>")
     cost = {m: {t: [r.get("diagnostics", {}).get("gradient_evaluations") for r in ok if r["method"] == m and r["target"] == t] for t in rows} for m in main}
     parts.append("<h2>Cost, every target</h2><p>Gradient evaluations per run (one evaluation of the log density and its gradient "
@@ -498,8 +495,7 @@ def write(run_dir: Path) -> Path:
                        f'<td>{r["seed"]}</td><td class="l">{_e("; ".join(r["accuracy"].get("failed", [])))}</td>'
                        f'<td>{_num(r.get("diagnostics", {}).get("max_rhat"))}</td><td>{_num(r.get("diagnostics", {}).get("min_ess"), 0)}</td></tr>'
                        for r in sorted(wrong, key=lambda r: (r["method"], r["target"], r["seed"])))
-        parts.append(f"<p>{len(wrong)} runs were inaccurate although their convergence tests were met (or, for SMC, with no test "
-                     "to fail).</p><div class='card'><table>"
+        parts.append(f"<p>{len(wrong)} runs were inaccurate although their convergence tests were met.</p><div class='card'><table>"
                      "<tr><th class='l'>Target</th><th class='l'>Method</th><th>Seed</th><th class='l'>What was wrong</th><th>R-hat</th><th>ESS</th></tr>"
                      + body + "</table></div>")
     else:

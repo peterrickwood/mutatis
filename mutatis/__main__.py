@@ -1,13 +1,17 @@
 """The one generic command: python -m mutatis {simulate, run, report, attribute, compare, inspect}.
 
     python -m mutatis simulate MODEL.yaml --params PARAMS.yaml --periods 200 --out data.csv
-    python -m mutatis run MODEL.yaml --data data.csv [--edits EDITS.yaml] [--store results] [--seed 0] [--particles 2000]
+    python -m mutatis run MODEL.yaml --data data.csv [--edits EDITS.yaml] [--store results] [--seed 0] [--method mcmc] [--max-seconds 3600]
     python -m mutatis report results/KEY --report REPORT.yaml [--edits SCENARIO.yaml] [--model MODEL.yaml] [--out report.json]
                                                          quantities from a stored run's draws, with scenarios and shared names added
     python -m mutatis attribute MODEL.yaml --data data.csv [--edits START.yaml] --step STEP.yaml [--step ...] --report REPORT.yaml
                                                          what each step along a path of edits does to the reported quantities
     python -m mutatis compare results/KEY_A results/KEY_B
     python -m mutatis inspect results [--port 8765]      a read-only web page over a results store
+
+`run` and `attribute` take the settings of the method that estimates (`mutatis.infer.estimate.settings`): the common ones of
+the general sampler have options of their own (--starts, --rungs, --replicas, --precision, --processes, --max-seconds), and
+any setting of any method can be given as --set NAME=VALUE. A setting the method does not have is an error.
 
 Every model goes through the same commands; nothing here knows what kind of model it is.
 """
@@ -19,7 +23,27 @@ from pathlib import Path
 
 import yaml
 
-METHODS = ["auto", "smc", "nuts", "mcmc", "exact_regression", "peak"]   # 'auto' and every sampler of mutatis.infer.estimate (a test keeps them in step)
+METHODS = ["auto", "mcmc", "exact_regression", "peak"]   # 'auto' and every sampler of mutatis.infer.estimate (a test keeps them in step)
+OWN_OPTIONS = {"draws": "n_draws", "max_seconds": "max_seconds", "starts": "starts", "rungs": "rungs", "replicas": "replicas", "precision": "precision",
+               "processes": "processes"}   # the command line's own options for settings, and the setting each one gives
+
+
+def _value(text: str):
+    """A setting's value as written on the command line: a number where it reads as one, otherwise the word (auto, prior, ...)."""
+    return yaml.safe_load(text)
+
+
+def _settings(args) -> dict:
+    """The settings given on the command line, from the options of their own and from --set NAME=VALUE."""
+    given = {setting: getattr(args, option) for option, setting in OWN_OPTIONS.items() if getattr(args, option) is not None}
+    for item in args.set:
+        name, equals, value = item.partition("=")
+        if not equals or not name or not value:
+            raise SystemExit(f"--set takes NAME=VALUE, not {item!r}")
+        if name in given:
+            raise SystemExit(f"the setting {name} is given more than once")
+        given[name] = _value(value)
+    return given
 
 
 def main(argv=None) -> int:
@@ -43,11 +67,20 @@ def main(argv=None) -> int:
         estimating.add_argument("--report", required=estimating is att, help="YAML list of quantities to summarise")
         estimating.add_argument("--store", default="results")
         estimating.add_argument("--seed", type=int, default=0)
-        estimating.add_argument("--particles", type=int, help="SMC particles")
-        estimating.add_argument("--draws", type=int, help="draws from the exact formula")
+        estimating.add_argument("--draws", type=int, help="the number of draws, where the method makes a fixed number (the exact formula, peak)")
         estimating.add_argument("--route", default="auto", choices=["auto", "read_off", "kalman", "sample", "by_block"])
         estimating.add_argument("--method", default="auto", choices=METHODS)
         estimating.add_argument("--max-seconds", type=float, help="the general sampler's (mcmc) time limit for the whole run")
+        estimating.add_argument("--starts", choices=["search", "pathfinder", "prior"],
+                                help="mcmc: where the chains start. search (the default): at the peaks a search finds; pathfinder: from a quick approximation; prior: at prior draws")
+        estimating.add_argument("--rungs", type=_value, help="mcmc: the tempering ladder. decide (the default): only if several peaks are found or the chains disagree; "
+                                                             "auto: always, its size tuned; 1: never; a larger number: that many rungs")
+        estimating.add_argument("--replicas", type=_value, help="mcmc: the number of chains. auto (the default): one for each CPU, at least 4")
+        estimating.add_argument("--precision", type=float, help="mcmc: the error allowed in a posterior mean, in posterior standard deviations (default 0.05, "
+                                                                "which asks for 400 effective draws; 0.025 asks for 1,600)")
+        estimating.add_argument("--processes", type=_value, help="mcmc and peak: worker processes. auto (mcmc's default): as many as there are CPUs")
+        estimating.add_argument("--set", action="append", default=[], metavar="NAME=VALUE",
+                                help="any other setting of the method, for example --set step=hmc; may be given more than once. A setting the method does not have is an error")
     att.add_argument("--step", action="append", required=True, help="YAML list of edits applied together as one step, named after the file; give one for each step, in order")
     att.add_argument("--out", help="write every version's summaries and every step's movements to this JSON file")
     rep = commands.add_parser("report", help="compute quantities from a stored run's draws, with scenarios and shared names added; nothing is estimated again")
@@ -131,7 +164,19 @@ def main(argv=None) -> int:
     edits = [e for path in args.edits for e in load_edit_file(path)]
     report = tuple(yaml.safe_load(Path(args.report).read_text())) if args.report else ()
     dataset = load_manifest(args.data) if args.data.endswith((".yaml", ".yml")) else Dataset.read_csv(args.data)
-    options = {k: v for k, v in {"n_particles": args.particles, "n_draws": args.draws, "max_seconds": args.max_seconds}.items() if v is not None}
+    options = _settings(args)
+    from mutatis.infer.estimate import SettingError
+
+    try:
+        return _estimate(args, runs, model, dataset, edits, report, options)
+    except SettingError as error:
+        print(error, file=sys.stderr)
+        return 2
+
+
+def _estimate(args, runs, model, dataset, edits, report, options) -> int:
+    from mutatis.spec.edits import load_edit_file
+
     if args.command == "attribute":
         import json
 

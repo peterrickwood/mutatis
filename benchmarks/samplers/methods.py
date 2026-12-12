@@ -11,11 +11,11 @@
 - "adaptive" (a variant): the try-out of decision 42, a ladder only if the data call for one; the default again since
   decision 82.
 - "nuts": one rung, 4 chains from prior draws, the same stopping.
-- "smc": `mutatis.infer.smc.smc` at its defaults (a fixed amount of work; it has no convergence test of its own).
 
-Every MCMC method stops on its convergence tests or at the suite's time limit, never after a fixed number of draws.
-Evidence: stepping stones and bridge sampling for runs with a ladder, bridge sampling for one-rung runs, SMC's own estimate
-for SMC.
+Every method stops on its convergence tests or at the suite's time limit, never after a fixed number of draws.
+Evidence: stepping stones and bridge sampling for runs with a ladder, bridge sampling for one-rung runs.
+Sequential Monte Carlo was a fourth main method until 2026-12-12, when it was removed from mutatis (decision 104); its runs
+remain in the results recorded before then, and a report written from them now leaves them out.
 """
 
 from dataclasses import dataclass, field
@@ -25,37 +25,32 @@ from dataclasses import dataclass, field
 class Method:
     name: str
     label: str
-    kind: str                     # "mcmc" or "smc"
     options: dict = field(default_factory=dict)
 
 
 METHODS = {m.name: m for m in [
-    Method("default", "Default: peak search, chains started at the peaks, a ladder only if needed, run to convergence", "mcmc"),
-    Method("search_then_ladder", "Peak search, then always a ladder from the prior (decision 43's default), run to convergence", "mcmc",
+    Method("default", "Default: peak search, chains started at the peaks, a ladder only if needed, run to convergence"),
+    Method("search_then_ladder", "Peak search, then always a ladder from the prior (decision 43's default), run to convergence",
            {"rungs": "auto"}),
-    Method("ladder", "Ladder always, no peak search (decision 41's default): Pathfinder starts, run to convergence", "mcmc",
+    Method("ladder", "Ladder always, no peak search (decision 41's default): Pathfinder starts, run to convergence",
            {"rungs": "auto", "starts": "pathfinder"}),
-    Method("nuts", "NUTS: one rung, 4 chains from prior draws, run to convergence", "mcmc", {"rungs": 1, "starts": "prior", "replicas": 4}),
-    Method("smc", "SMC: tempered, 2,000 particles, 5 HMC moves of 5 steps", "smc"),
-    Method("adaptive", "Adaptive (decision 42's try-out): peak search, a ladder only if needed, run to convergence", "mcmc", {"rungs": "decide"}),
-    Method("adaptive_prior_starts", "Adaptive with prior-draw starts (no peak search; the ladder only by escalation)", "mcmc",
+    Method("nuts", "NUTS: one rung, 4 chains from prior draws, run to convergence", {"rungs": 1, "starts": "prior", "replicas": 4}),
+    Method("adaptive", "Adaptive (decision 42's try-out): peak search, a ladder only if needed, run to convergence", {"rungs": "decide"}),
+    Method("adaptive_prior_starts", "Adaptive with prior-draw starts (no peak search; the ladder only by escalation)",
            {"rungs": "decide", "starts": "prior"}),
-    Method("adaptive_hmc", "Adaptive with HMC steps (random length) instead of NUTS", "mcmc", {"rungs": "decide", "step": "hmc"}),
-    Method("adaptive_random_walk", "Adaptive with random-walk steps instead of NUTS", "mcmc", {"rungs": "decide", "step": "random_walk"}),
-    Method("ladder_fitted_reference", "Always a ladder, from a normal fitted at the peaks found instead of the prior", "mcmc",
+    Method("adaptive_hmc", "Adaptive with HMC steps (random length) instead of NUTS", {"rungs": "decide", "step": "hmc"}),
+    Method("adaptive_random_walk", "Adaptive with random-walk steps instead of NUTS", {"rungs": "decide", "step": "random_walk"}),
+    Method("ladder_fitted_reference", "Always a ladder, from a normal fitted at the peaks found instead of the prior",
            {"rungs": "auto", "reference": "fitted"}),
 ]}
-MAIN = ("default", "ladder", "nuts", "smc")
+MAIN = ("default", "ladder", "nuts")
 
 
 PRECISION = 0.025   # the suites' own convergence standard (a bulk effective sample size of 1,600), kept when the sampler's default became 0.05
 
 
 def run(method: Method, problem, key, max_seconds: float):
-    """One run. MCMC methods stop at their convergence tests or after `max_seconds` (then flagged as not converged)."""
-    if method.kind == "smc":
-        from mutatis.infer.smc import smc
-        return smc(problem, key, **method.options)
+    """One run, which stops at its convergence tests or after `max_seconds` (then flagged as not converged)."""
     from mutatis.infer.mcmc import mcmc
     return mcmc(problem, key, max_seconds=max_seconds, **{"precision": PRECISION, **method.options})
 
@@ -64,8 +59,6 @@ def evidence_estimates(method: Method, problem, posterior, key) -> dict:
     """Each applicable evidence estimate as {name: (log value, standard error, seconds)}, or {name: error message}."""
     import time
 
-    if method.kind == "smc":
-        return {"smc": (posterior.log_marginal_likelihood, None, 0.0)}
     from mutatis.infer.evidence import evidence
     names = ["stepping_stones", "bridge"] if (posterior.diagnostics.get("rungs") or 1) > 1 else ["bridge"]
     out = {}

@@ -61,7 +61,7 @@ warm-up finds separate peaks (decision 82).
 Decisions that change the sampler are all taken during warm-up; draws are kept only after the last change, since adapting
 while keeping draws would break the guarantee that the draws come from the posterior.
 
-NUTS as usually run is the setting `nuts(problem, key)`: one rung, chains from prior draws, 4 replicas.
+NUTS as usually run (independent chains from prior draws, no peak search, no ladder) is the setting `rungs=1, starts="prior"`.
 
 The ladder's record (each rung's log-likelihood ratios) is kept so the evidence can be computed afterwards by stepping stones
 (`mutatis.infer.evidence`); computing it is a separate, optional step.
@@ -82,7 +82,7 @@ from blackjax.adaptation.step_size import dual_averaging_adaptation
 from blackjax.optimizers.lbfgs import minimize_lbfgs
 
 from mutatis import _jax_config  # noqa: F401
-from mutatis.infer.convergence import bulk_ess, split_rhat, tail_ess
+from mutatis.infer.convergence import bulk_ess, counted_diagnostics, split_rhat, tail_ess
 from mutatis.infer.posterior import Posterior
 from mutatis.numerics.batching import hessian, one_at_a_time
 from mutatis.numerics.parallel import Local, Workers, compile_program, usable_cpus
@@ -157,9 +157,14 @@ class Ladder:
 def mcmc(problem, key, step: str = "nuts", rungs="decide", reference: str = "auto", replicas="auto", starts: str = "search",
          precision: float = 0.05, max_seconds: float = 3600.0, initial_rungs: int = 8, max_rungs: int = 64,
          hmc_max_steps: int = 10, random_walk_steps: int = 10, target_acceptance: float | None = None,
-         dense_limit: int = DENSE_LIMIT, processes="auto") -> Posterior:
+         dense_limit: int = DENSE_LIMIT, processes="auto", counted=None) -> Posterior:
     """Sample a posterior problem (contract 2: `log_prior`, `log_likelihood`, `draw_prior`, `size`, `proper`) until the
-    convergence tests are met or `max_seconds` (the whole run) is used up."""
+    convergence tests are met or `max_seconds` (the whole run) is used up.
+
+    `counted`, if given, says which draws the caller will use: a function of an array of draws (one a row) that gives true or
+    false for each. The convergence tests are then applied to the counted draws (`mutatis.infer.convergence`), so sampling
+    goes on until there are enough of those. Every draw is still returned. `estimate()` uses it for the specification's
+    restrictions (decision 105)."""
     clock = time.monotonic()
     if step not in STEPS:
         raise MCMCError(f"unknown step rule {step!r}: use one of {', '.join(STEPS)}")
@@ -191,7 +196,7 @@ def mcmc(problem, key, step: str = "nuts", rungs="decide", reference: str = "aut
     executor = Workers(usable_cpus()[:n_processes], counts=[k for k in range(1, n_processes + 1) if R % k == 0]) if n_processes > 1 else Local()
     try:
         return _mcmc(problem, key, step, rungs, reference, starts, precision, max_seconds, initial_rungs, max_rungs, hmc_max_steps,
-                     random_walk_steps, target_acceptance, dense_limit, clock, hw, R, _Runner(executor))
+                     random_walk_steps, target_acceptance, dense_limit, clock, hw, R, _Runner(executor), counted)
     finally:
         executor.close()
 
@@ -206,10 +211,10 @@ def _plan(hw: dict, replicas, processes) -> tuple[int, int]:
 
 
 def _mcmc(problem, key, step, rungs, reference, starts, precision, max_seconds, initial_rungs, max_rungs, hmc_max_steps,
-          random_walk_steps, target_acceptance, dense_limit, clock, hw, R, runner) -> Posterior:
+          random_walk_steps, target_acceptance, dense_limit, clock, hw, R, runner, counted=None) -> Posterior:
     log_target = lambda z: problem.log_prior(z) + problem.log_likelihood(z)
     logp_batch = jax.jit(jax.vmap(log_target))
-    rule = _UntilConverged(precision, max_seconds, clock)
+    rule = _UntilConverged(precision, max_seconds, clock, counted)
     climber = _Climber(problem, log_target, logp_batch, runner)
     key_search, key_starts, key_run, key_escalated = jax.random.split(key, 4)
 
@@ -324,12 +329,6 @@ def peak(problem, key, n_draws: int = 2000, max_seconds: float = 600.0, processe
                    "peaks_that_matter": len(order), "search": search.summary(), "peak_search": statement, "seconds": time.monotonic() - clock,
                    "status": f"{search.n_peaks} certified peak{'s' if search.n_peaks != 1 else ''}; the draws are from the normal approximation there, not from the posterior"}
     return Posterior(particles, np.full(n_draws, 1.0 / n_draws), None, "peak (normal approximation)", diagnostics)
-
-
-def nuts(problem, key, n_chains: int = 4, precision: float = 0.05, max_seconds: float = 3600.0, processes="auto") -> Posterior:
-    """NUTS as usually run: independent chains started from prior draws, no ladder. A named setting of `mcmc`."""
-    return mcmc(problem, key, step="nuts", rungs=1, replicas=n_chains, starts="prior", precision=precision, max_seconds=max_seconds,
-                processes=processes)
 
 
 def hardware() -> dict:
@@ -795,13 +794,17 @@ def _window_shape(count, total, second, old, dense: bool) -> np.ndarray:
 
 # ---------------------------------------------------------------------------------------------------------- stopping rules
 
-def _convergence(draws: np.ndarray, trips: int, n_rungs: int, precision: float, names=None) -> dict:
-    """The convergence tests on the kept draws (chains, draws, unknowns): which are met, and the numbers behind them."""
+def _convergence(draws: np.ndarray, trips: int, n_rungs: int, precision: float, names=None, counted: np.ndarray | None = None) -> dict:
+    """The convergence tests on the kept draws (chains, draws, unknowns): which are met, and the numbers behind them. With
+    `counted` (chains, draws), the tests are on the counted draws alone, and the result says how many those are."""
     R, n, d = draws.shape
     names = names or tuple(f"z[{i}]" for i in range(d))
+    none = {"converged": False, "max_rhat": float("inf"), "min_ess": 0.0, "min_tail_ess": 0.0}
     if n < 4:
-        return {"converged": False, "findings": [f"only {n} draws per chain"], "max_rhat": float("inf"), "min_ess": 0.0, "min_tail_ess": 0.0}
-    rhat, ess, tail = split_rhat(draws), bulk_ess(draws), tail_ess(draws)
+        return none | {"findings": [f"only {n} draws per chain"]} | ({} if counted is None else {"counted": int(np.sum(counted))})
+    if counted is not None and np.sum(counted) < 4:
+        return none | {"findings": [f"only {int(np.sum(counted))} of the {R * n} draws are counted"], "counted": int(np.sum(counted))}
+    rhat, ess, tail = (split_rhat(draws), bulk_ess(draws), tail_ess(draws)) if counted is None else counted_diagnostics(draws, counted)
     rhat, ess, tail = np.where(np.isnan(rhat), np.inf, rhat), np.nan_to_num(ess, nan=0.0), np.nan_to_num(tail, nan=0.0)
     need = (1.0 / precision) ** 2
     unmet = []
@@ -815,15 +818,35 @@ def _convergence(draws: np.ndarray, trips: int, n_rungs: int, precision: float, 
     if n_rungs > 1 and trips < ROUND_TRIPS_PER_REPLICA * R:
         unmet.append(f"{trips} round trips between the reference and the posterior (want at least {ROUND_TRIPS_PER_REPLICA * R})")
     return {"converged": not unmet, "findings": unmet, "max_rhat": float(np.max(rhat)), "min_ess": float(np.min(ess)),
-            "min_tail_ess": float(np.min(tail))}
+            "min_tail_ess": float(np.min(tail))} | ({} if counted is None else {"counted": int(np.sum(counted))})
+
+
+class _Counted:
+    """Which of the kept draws count, for a stopping rule that is asked after every block. The kept draws grow block by block,
+    so only the new ones are put to `test` (a function of an array of draws, one a row); if the earlier ones are not as they
+    were (kept draws are thinned past MAX_KEPT, and begin again when a ladder is added), every draw is."""
+
+    def __init__(self, test):
+        self.test, self.draws, self.counted = test, None, None
+
+    def __call__(self, draws: np.ndarray) -> np.ndarray:
+        R, n, d = draws.shape
+        seen = 0
+        if self.draws is not None and self.draws.shape[0] == R and self.draws.shape[1] <= n and np.array_equal(draws[:, :self.draws.shape[1]], self.draws):
+            seen = self.draws.shape[1]
+        new = np.asarray(self.test(draws[:, seen:].reshape(-1, d)), dtype=bool).reshape(R, n - seen)
+        self.counted = new if seen == 0 else np.concatenate([self.counted, new], axis=1)
+        self.draws = np.array(draws)
+        return self.counted
 
 
 class _UntilConverged:
     """The stopping rule of the public sampler: open-ended warm-up and sampling, judged by the convergence tests, with a
     deadline for the whole run."""
 
-    def __init__(self, precision: float, max_seconds: float, clock: float):
+    def __init__(self, precision: float, max_seconds: float, clock: float, counted=None):
         self.precision, self.max_seconds, self.deadline = precision, max_seconds, clock + max_seconds
+        self.counted = None if counted is None else _Counted(counted)
 
     def out_of_time(self) -> bool:
         return time.monotonic() > self.deadline
@@ -850,11 +873,11 @@ class _UntilConverged:
         return max(MIN_BLOCK, n_kept // 2)
 
     def verdict(self, draws, trips, n_rungs, names) -> dict:
-        return _convergence(draws, trips, n_rungs, self.precision, names)
+        return _convergence(draws, trips, n_rungs, self.precision, names, None if self.counted is None else self.counted(draws))
 
     def status(self, verdict: dict, phase: str, n_kept: int) -> str:
         if verdict["converged"]:
-            return f"converged after {n_kept} draws per chain"
+            return f"converged after {n_kept} draws per chain" + (f" ({verdict['counted']} draws counted, which the tests are on)" if "counted" in verdict else "")
         cause = f"time limit of {self.max_seconds:g} s reached during {phase}" if self.out_of_time() else f"stopped during {phase}"
         return f"NOT CONVERGED: {cause} with {n_kept} draws per chain; " + "; ".join(verdict["findings"])
 
@@ -1193,8 +1216,9 @@ class _Sampler:
             record.add(new)
             track = carry[5:8]
             verdict = rule.verdict(record.draws(), int(np.sum(np.asarray(track[2]))), len(betas), self.names)
-            log.info("sampling: %d draws per chain, largest R-hat %.3f, smallest effective sample size %.0f, %.0f s of sampling so far%s",
-                     record.scans, verdict["max_rhat"], verdict["min_ess"], time.monotonic() - began, "; converged" if verdict["converged"] else "")
+            log.info("sampling: %d draws per chain%s, largest R-hat %.3f, smallest effective sample size %.0f, %.0f s of sampling so far%s",
+                     record.scans, f" ({verdict['counted']} draws counted, which the tests are on)" if "counted" in verdict else "",
+                     verdict["max_rhat"], verdict["min_ess"], time.monotonic() - began, "; converged" if verdict["converged"] else "")
             seen = max((h.get("peaks") or 0 for h in history), default=0)
             if len(betas) == 1 and seen >= 2:
                 # Chains without a ladder cannot weigh separate peaks, and chains that all ended in one peak would pass the

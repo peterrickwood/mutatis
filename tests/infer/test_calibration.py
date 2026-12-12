@@ -1,7 +1,7 @@
 """Calibration of the samplers: over many simulated data sets, the truth must fall in the posterior as often as the
 posterior says it should.
 
-For SMC and NUTS, simulation-based calibration (Talts and others, 2018): draw the unknowns from the prior, simulate data, sample
+For NUTS, simulation-based calibration (Talts and others, 2018): draw the unknowns from the prior, simulate data, sample
 the posterior, and record where the drawn value falls in it (the posterior's cumulative probability there). If the sampler is
 right, those positions are uniform on (0, 1), whatever the model. The target here has a skewed posterior (a mean and a scale).
 
@@ -14,7 +14,7 @@ Uniformity is judged by the Kolmogorov-Smirnov test for each unknown separately 
 data set are not independent), failing below p = 0.001 divided by the number of unknowns. Seeds are fixed, so each test is
 deterministic.
 
-Tiers: SMC and NUTS are medium (about 2 minutes together); the exact regression formula is slow (about 11 minutes, because it
+Tiers: NUTS is medium; the exact regression formula is slow (about 11 minutes, because it
 builds and compiles a new problem for each of its 150 data sets), and so is the general sampler at its default settings (a
 peak search and a run to convergence for each of 100 data sets). Samplers run to their convergence tests, not to a fixed length.
 """
@@ -25,10 +25,9 @@ import numpy as np
 import pytest
 import scipy.stats as ss
 
-from mutatis.infer.mcmc import mcmc, nuts
+from mutatis.infer.mcmc import mcmc
 from mutatis.infer.problem import build_problem
 from mutatis.infer.regression import regression_posterior
-from mutatis.infer.smc import smc
 from mutatis.spec import edits as e
 from tests.infer.test_routes import PARAMS, setup
 from tests.spec.fixtures import toy
@@ -66,21 +65,11 @@ def _uniform(positions, name):
 
 
 @pytest.mark.medium
-def test_smc_is_calibrated():
-    rng, positions = np.random.default_rng(0), []
-    for replication in range(100):
-        truth, y = _simulate(rng)
-        posterior = smc(MeanAndScale(y), jax.random.key(replication), n_particles=500)
-        positions.append([np.sum(posterior.weights * (posterior.particles[:, j] < truth[j])) for j in range(2)])
-    _uniform(positions, "SMC")
-
-
-@pytest.mark.medium
 def test_nuts_is_calibrated():
     rng, positions = np.random.default_rng(1), []
     for replication in range(100):
         truth, y = _simulate(rng)
-        posterior = nuts(MeanAndScale(y), jax.random.key(replication), n_chains=2, processes=1)
+        posterior = mcmc(MeanAndScale(y), jax.random.key(replication), rungs=1, starts="prior", replicas=2, processes=1)
         positions.append([np.mean(posterior.particles[:, j] < truth[j]) for j in range(2)])
     _uniform(positions, "NUTS")
 

@@ -13,7 +13,9 @@ experiment 1, PLAN.md). Fixed parameters are constants. Parameters with no prior
 with the first demonstration.
 
 The specification's restrictions truncate the prior: the log prior is minus infinity wherever one fails, and `draw_prior` draws
-until all hold. Every sampler that uses the log prior therefore respects them; the exact regression formula applies them itself.
+until all hold. A sampler given the problem as it is therefore respects them, but chains that move by gradients do so badly
+when a restriction cuts away most of the posterior, so `estimate()` gives them the problem without its restrictions and keeps
+the draws where they hold (`meets_restrictions`; decision 105), as the exact regression formula does.
 The truncated prior is not renormalised, so a marginal likelihood computed with restrictions leaves out log P(restrictions hold
 under the prior).
 """
@@ -174,6 +176,11 @@ class PosteriorProblem:
         ctx = self.context(values, solved)
         return jnp.concatenate([sign * (jnp.ravel(evaluate_quantity(q, ctx)) - evaluate_quantity(b, ctx)) for q, sign, b in self.restrictions])
 
+    def meets_restrictions(self, z) -> jax.Array:
+        """Whether every restriction of the specification holds at z."""
+        values, _ = self.layout.constrain(z)
+        return jnp.all(self.restriction_values(values) >= 0)
+
     def log_densities(self, z) -> tuple[jax.Array, jax.Array]:
         """(log prior, log likelihood) at z, solving the model once."""
         values, log_det = self.layout.constrain(z)
@@ -221,10 +228,7 @@ class PosteriorProblem:
         MAX_PRIOR_TRIES; after that the last draw is returned, and its log prior is minus infinity). Every prior must be proper."""
         if not self.restrictions:
             return self._draw_prior(key)
-
-        def allowed(z):
-            values, _ = self.layout.constrain(z)
-            return jnp.all(self.restriction_values(values) >= 0)
+        allowed = self.meets_restrictions
 
         def body(state):
             key, z, ok, tries = state

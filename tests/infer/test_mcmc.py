@@ -15,15 +15,15 @@ import numpy as np
 import pytest
 import scipy.stats as ss
 
+from mutatis.infer.estimate import choose_method, estimate
 from mutatis.infer.evidence import evidence
 from mutatis.infer.mcmc import (CALL_SECONDS, CHUNK, MAX_WINDOW, SEARCH_STARTS, SHAPE_DRAWS_PER_UNKNOWN, MCMCError, NotConvergedWarning, Reference,
-                                _call_sizes, _Climber, _climb_one, _convergence, _FixedLength, _group_peaks, _plan, _Record, _respace,
+                                _call_sizes, _Climber, _climb_one, _convergence, _Counted, _FixedLength, _group_peaks, _plan, _Record, _respace,
                                 _Runner, _Sampler, _Search, _search_statement, _starts_at_peaks, _UntilConverged, _window_shape, _windows,
-                                hardware, mcmc, nuts, split_rhat)
+                                hardware, mcmc, split_rhat)
 from mutatis.numerics.parallel import Local, compile_program
 from mutatis.infer.problem import build_problem
-from mutatis.infer.smc import smc
-from tests.infer.targets import NormalMean, TwoPeaks
+from tests.infer.targets import PLAIN_CHAINS, NormalMean, TwoPeaks
 from tests.infer.test_routes import setup
 
 
@@ -98,6 +98,45 @@ def test_kept_draws_are_thinned_past_the_limit_and_totals_count_every_scan():
     assert all(np.all(i % 4 == 0) for i in record.index)
     assert record.divergences == 300 * 4                   # counted at the posterior rung over every scan, kept or not
     np.testing.assert_allclose(record.swap_acceptance(), [0.5, 0.5])
+
+
+def test_convergence_is_judged_on_the_counted_draws():
+    """8,000 independent draws pass the tests at the default precision (400 effective draws). With 240 of them counted they
+    do not: there are 240 counted draws, however many were made. With all counted, the verdict is the plain one."""
+    rng = np.random.default_rng(0)
+    draws = rng.normal(size=(4, 2000, 2))
+    plain = _convergence(draws, 0, 1, 0.05)
+    assert plain["converged"] and "counted" not in plain
+    every = _convergence(draws, 0, 1, 0.05, counted=np.ones((4, 2000), dtype=bool))
+    assert every["converged"] and every["counted"] == 8000
+    assert all(every[k] == pytest.approx(plain[k], rel=1e-9) for k in ("max_rhat", "min_ess", "min_tail_ess"))
+    counted = np.zeros(8000, dtype=bool)
+    counted[rng.choice(8000, 240, replace=False)] = True
+    some = _convergence(draws, 0, 1, 0.05, counted=counted.reshape(4, 2000))
+    assert not some["converged"] and some["counted"] == 240 and 120 < some["min_ess"] < 400, some
+    assert any(f.startswith("bulk effective sample size") for f in some["findings"])
+    counted[:] = False
+    counted[:3] = True
+    few = _convergence(draws, 0, 1, 0.05, counted=counted.reshape(4, 2000))
+    assert not few["converged"] and few["findings"] == ["only 3 of the 8000 draws are counted"] and few["counted"] == 3
+
+
+def test_each_draw_is_asked_once_whether_it_counts():
+    """The kept draws grow block by block: only the new ones are put to the test. Thinned, they are all put to it again."""
+    asked = []
+
+    def test(rows):
+        asked.append(len(rows))
+        return rows[:, 0] > 0
+
+    counted = _Counted(test)
+    draws = np.random.default_rng(0).normal(size=(2, 15, 3))
+    np.testing.assert_array_equal(counted(draws[:, :10]), draws[:, :10, 0] > 0)
+    np.testing.assert_array_equal(counted(draws), draws[:, :, 0] > 0)
+    np.testing.assert_array_equal(counted(draws), draws[:, :, 0] > 0)
+    assert asked == [20, 10, 0]
+    np.testing.assert_array_equal(counted(draws[:, ::2]), draws[:, ::2, 0] > 0)
+    assert asked[-1] == 16
 
 
 def test_slow_warmup_windows_stop_doubling():
@@ -469,7 +508,7 @@ def _assert_matches_normal(posterior, target):
 def test_single_rung_nuts_on_a_normal_target(caplog):
     caplog.set_level("INFO", logger="mutatis")
     target = NormalMean(np.array([1.0, -2.0]) + np.random.default_rng(0).normal(size=(30, 2)))
-    posterior = nuts(target, jax.random.key(0), n_chains=2, processes=1)
+    posterior = mcmc(target, jax.random.key(0), **PLAIN_CHAINS, replicas=2, processes=1)
     d = posterior.diagnostics
     assert d["rungs"] == 1 and d["ladder"] is None and d["converged"], d["status"]
     messages = [r.getMessage() for r in caplog.records]   # progress as it happens: each warm-up window, then each check of the draws
@@ -477,6 +516,27 @@ def test_single_rung_nuts_on_a_normal_target(caplog):
     assert messages[-1].startswith(f"sampling: {d['draws_per_chain']} draws per chain") and messages[-1].endswith("; converged")
     assert d["max_rhat"] < 1.01 and d["min_ess"] >= 400      # the default standard (decision 83)
     _assert_matches_normal(posterior, target)
+
+
+def test_chains_sample_until_the_counted_draws_pass_the_tests():
+    """Draws are counted where the first mean is more than one posterior standard deviation above its posterior mean (16% of
+    them). The run goes on until the counted draws pass the tests, and their means are those of the posterior cut there:
+    for the first unknown a normal's mean above one standard deviation, mean + sd x pdf(1) / (1 - cdf(1)); for the second,
+    which is independent of the first, its posterior mean. Both within 5 Monte Carlo errors, from the effective sample size
+    of the counted draws."""
+    target = NormalMean(np.array([1.0, -2.0]) + np.random.default_rng(0).normal(size=(30, 2)))
+    sd = np.sqrt(target.post_var)
+    cut = target.post_mean[0] + sd
+    posterior = mcmc(target, jax.random.key(0), **PLAIN_CHAINS, replicas=2, processes=1, counted=lambda rows: np.asarray(rows)[:, 0] > cut)
+    d = posterior.diagnostics
+    counted = posterior.particles[:, 0] > cut
+    assert d["converged"] and d["counted"] == counted.sum() and d["min_ess"] >= 400 and d["max_rhat"] < 1.01, d["status"]
+    assert f"({counted.sum()} draws counted, which the tests are on)" in d["status"]
+    assert 0.10 < counted.mean() < 0.22 and len(counted) > 400 / 0.22
+    upper_mean, upper_var = ss.truncnorm.stats(1.0, np.inf, loc=target.post_mean[0], scale=sd, moments="mv")
+    means = posterior.particles[counted].mean(axis=0)
+    assert abs(means[0] - upper_mean) < 5 * np.sqrt(upper_var / d["min_ess"]), (means, upper_mean)
+    assert abs(means[1] - target.post_mean[1]) < 5 * sd / np.sqrt(d["min_ess"]), (means, target.post_mean)
 
 
 @pytest.mark.medium
@@ -538,7 +598,7 @@ def test_chains_without_a_ladder_seen_in_separate_peaks_never_count_as_converged
     later all fall into one peak and agree."""
     target = TwoPeaks()
     with pytest.warns(NotConvergedWarning, match="separate peaks"):
-        posterior = nuts(target, jax.random.key(0), processes=1, max_seconds=300.0)
+        posterior = mcmc(target, jax.random.key(0), **PLAIN_CHAINS, replicas=4, processes=1, max_seconds=300.0)
     d = posterior.diagnostics
     assert not d["converged"] and any(w.get("peaks", 0) >= 2 for w in d["warmup"]), d["status"]
 
@@ -633,22 +693,27 @@ def test_a_pool_that_shrinks_for_lack_of_memory_gives_the_same_posterior(monkeyp
 
 
 @pytest.mark.medium
-def test_single_rung_nuts_with_sampled_shocks_agrees_with_the_kalman_route():
+def test_sampled_shocks_agree_with_the_kalman_route():
+    """Every shock sampled as an unknown (203 unknowns) against the same model with the shocks averaged out: by plain chains,
+    and by the automatic choice, which is the general sampler at its defaults (decision 106)."""
     _, system, params, solve, data = setup("hidden_level", n_periods=200)
     kalman = build_problem(system, solve, data, route="kalman", start="model")
     sampled = build_problem(system, solve, data, route="sample", start="model")
-    reference = smc(kalman, jax.random.key(1), n_particles=2000)
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", NotConvergedWarning)
-        posterior = nuts(sampled, jax.random.key(2), processes=1)
-    assert posterior.diagnostics["max_rhat"] < 1.01
+    reference = mcmc(kalman, jax.random.key(1), **PLAIN_CHAINS, replicas=4, processes=1)
     ref = jax.vmap(kalman.parameters)(reference.resample(jax.random.key(3), 4000))
-    got = jax.vmap(sampled.parameters)(posterior.particles)
-    for name in ref:
-        a, b = np.asarray(ref[name]), np.asarray(got[name])
-        # Both are Monte Carlo estimates; allow 5 standard errors of the difference, with effective sizes taken conservatively.
-        standard_error = np.sqrt(a.var() / 500 + b.var() / 500)
-        assert abs(a.mean() - b.mean()) < 5 * standard_error, f"{name}: {a.mean():.3f} against {b.mean():.3f}"
+    assert choose_method(sampled) == "mcmc"
+    for label, run in (("plain chains", lambda: mcmc(sampled, jax.random.key(2), **PLAIN_CHAINS, replicas=4, processes=1)),
+                       ("the automatic choice", lambda: estimate(sampled, jax.random.key(4), processes=1))):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", NotConvergedWarning)
+            posterior = run()
+        assert posterior.diagnostics["max_rhat"] < 1.01, label
+        got = jax.vmap(sampled.parameters)(posterior.particles)
+        for name in ref:
+            a, b = np.asarray(ref[name]), np.asarray(got[name])
+            # Both are Monte Carlo estimates; allow 5 standard errors of the difference, with effective sizes taken conservatively.
+            standard_error = np.sqrt(a.var() / 500 + b.var() / 500)
+            assert abs(a.mean() - b.mean()) < 5 * standard_error, f"{label}, {name}: {a.mean():.3f} against {b.mean():.3f}"
 
 
 def test_the_peak_method_is_the_search_alone_with_the_normal_approximation():

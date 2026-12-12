@@ -299,7 +299,9 @@ The sampler is the algorithm that draws from the posterior. No particular one is
 3. **Use gradients,** because the general route involves hundreds or thousands of unknowns.
 4. **Run in parallel.**
 
-Sequential Monte Carlo is the leading candidate. It starts with thousands of draws spread across the whole prior and brings in the data gradually, so the draws settle wherever the posterior has weight; its internal moves can use gradients; and it gives the marginal likelihood as a by-product.
+The sampler mutatis uses first searches for the peaks, by climbing from many draws of the prior, and says how small a peak it could have missed. It then runs gradient-based chains (NUTS) started at the peaks it found, in parallel. Where there is more than one peak it adds a tempering ladder: chains that run from an easy distribution to the posterior and exchange places, so that the peaks are weighed against each other. It stops when its convergence tests are met, never after a fixed number of draws, and says so plainly when it ran out of time first. The marginal likelihood is computed from the draws as a separate, optional step.
+
+Sequential Monte Carlo, the usual choice for these models (Herbst & Schorfheide, 2014), was the first candidate and was removed: it was confidently wrong on 13 of 34 runs of the sampler benchmark, and it has no convergence test of its own.
 
 A quick first look (find a peak, approximate the posterior around it) is useful for fast feedback, provided it is labelled as such.
 

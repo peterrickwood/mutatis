@@ -11,10 +11,15 @@ batched evaluation is a loop over the points instead, however deeply it is batch
 memory and 37.6 s; 8 at a time, 183 MB and 32.3 s; 1 at a time, 32 MB and 56.2 s; every result equal to `jax.hessian`'s to
 within 4e-12 relative to its largest entry (rounding). The directions are padded to a multiple of `batch`, because an
 uneven last batch would be compiled as a second copy of the code.
+
+`in_batches` is for a function called again and again on a growing number of points (the sampler asks, after every block of
+draws, which of them count): each new number of points would be a new program to compile, so the points go through one
+compiled program of `batch` points, the last batch padded.
 """
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 from jax.custom_batching import custom_vmap
 
 
@@ -54,3 +59,20 @@ def hessian(f, batch: int):
         return columns[:d].T            # jax.hessian puts the direction of differentiation last
 
     return h
+
+
+def in_batches(f, batch: int):
+    """`f` (of one point), as a function of many points (the rows of an array), evaluated `batch` rows at a time by one
+    compiled program whatever the number of rows. The last batch is padded with copies of the last row, which are dropped.
+    Returns a NumPy array with one entry (or row) per point."""
+    one_batch = jax.jit(jax.vmap(f))
+
+    def g(points) -> np.ndarray:
+        points = np.asarray(points)
+        n = points.shape[0]
+        if n == 0:
+            return np.asarray(one_batch(jnp.zeros((batch,) + points.shape[1:], points.dtype)))[:0]
+        padded = np.concatenate([points, np.broadcast_to(points[-1], ((-n) % batch,) + points.shape[1:])])
+        return np.concatenate([np.asarray(one_batch(jnp.asarray(padded[i:i + batch]))) for i in range(0, len(padded), batch)])[:n]
+
+    return g

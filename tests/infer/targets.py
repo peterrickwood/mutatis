@@ -44,3 +44,6 @@ class TwoPeaks:
 
     def draw_prior(self, key):
         return 5.0 * jax.random.normal(key, (1,))
+
+
+PLAIN_CHAINS = {"rungs": 1, "starts": "prior"}   # the general sampler as NUTS is usually run: chains from prior draws, no peak search, no ladder

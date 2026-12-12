@@ -1,5 +1,6 @@
 """Restrictions truncate the prior, for every sampler: the second consumer of stage 1's restrictions on quantities, on the
-forward-looking toy (a different family from the VAR they were built for)."""
+forward-looking toy (a different family from the VAR they were built for). A sampler's draws are kept where the restrictions
+hold (decision 105)."""
 
 import jax
 import jax.numpy as jnp
@@ -12,19 +13,21 @@ from mutatis.infer.problem import build_problem
 from mutatis.spec import edits as e
 from mutatis.spec.model import Restriction
 from mutatis.versions.pipeline import solver
+from tests.infer.targets import PLAIN_CHAINS
 from tests.infer.test_regression import FLAT, flat_var
 from tests.infer.test_routes import setup
 from tests.spec.fixtures import toy
 
 # The price's response on impact to a demand shock of one unit is 1 / (1 - a rho) (p = x / (1 - a rho)).
 LIMIT = 1.7
-RESTRICTED = e.AddRestriction("price_responds_strongly", Restriction("response(p, e, horizons=0)", f">= {LIMIT}"))
 
 
-def _problems():
+def _problems(limit: float = LIMIT):
+    """The forward-looking toy's posterior problem, and the same with the price's impact response restricted to at least `limit`."""
     model = toy("forward_looking")
     _, system, _, solve, data = setup("forward_looking", n_periods=60)
-    restricted_system = compile_model(RESTRICTED.apply(model))
+    restriction = e.AddRestriction("price_responds_strongly", Restriction("response(p, e, horizons=0)", f">= {limit}"))
+    restricted_system = compile_model(restriction.apply(model))
     return build_problem(system, solve, data), build_problem(restricted_system, solver(restricted_system), data)
 
 
@@ -70,24 +73,53 @@ def test_exact_regression_drops_the_draws_that_break_a_restriction_on_the_coeffi
     assert abs(posterior.diagnostics["plausibility"] - share) < 5 * np.sqrt(share * (1 - share) / 1000) + 1e-9
 
 
-@pytest.mark.medium
-def test_the_restricted_posterior_is_the_plain_posterior_cut_down():
-    """By SMC on both problems: the restricted posterior's mean of the impact response equals the plain posterior's mean over the
-    region where the restriction holds, within the two runs' Monte Carlo errors."""
+def test_a_sampler_s_draws_are_kept_where_the_restrictions_hold():
+    """With the peak method (quick, and the same draws for the same key): the restricted problem's draws are exactly the plain
+    problem's draws that meet the restriction, and the share kept is reported. The peak is that of the problem without the
+    restriction, so it is reported only when it meets the restriction (here it does not: 5% of the posterior does)."""
     plain, restricted = _problems()
-    results = {}
-    for name, problem in (("plain", plain), ("restricted", restricted)):
-        posterior = estimate(problem, jax.random.key(3), method="smc")
-        impact = np.asarray(jax.vmap(lambda u: _impact(problem, u))(jnp.asarray(posterior.particles)))
-        w = np.asarray(posterior.weights)
-        if name == "plain":
-            w = w * (impact >= LIMIT)
-        w = w / w.sum()
-        mean = float(w @ impact)
-        results[name] = (mean, np.sqrt(w**2 @ (impact - mean) ** 2), impact, w)
-    (m1, se1, _, _), (m2, se2, impact, w) = results["plain"], results["restricted"]
-    assert np.all(impact[w > 0] >= LIMIT)
-    assert abs(m1 - m2) < 5 * np.hypot(se1, se2) + 1e-3, (m1, m2, se1, se2)
+    free = estimate(plain, jax.random.key(4), method="peak")
+    kept = estimate(restricted, jax.random.key(4), method="peak")
+    holds = np.asarray(jax.vmap(lambda u: _impact(plain, u))(jnp.asarray(free.particles))) >= LIMIT
+    assert 0 < holds.sum() < len(holds)
+    np.testing.assert_array_equal(kept.particles, free.particles[holds])
+    np.testing.assert_array_equal(kept.weights, np.full(holds.sum(), 1.0 / holds.sum()))
+    d = kept.diagnostics
+    assert d["plausibility"] == holds.mean() and d["draws_sampled"] == len(holds)
+    assert _impact(plain, jnp.asarray(free.diagnostics["peak"])) < LIMIT and "peak" not in d and "peak_log_density" not in d
+    assert f"{holds.sum()} of {len(holds)} draws meet the restrictions" in d["status"] and "no peak is reported" in d["status"]
+    _, loose = _problems(limit=1.0)   # a restriction the peak meets: the peak is the restricted posterior's too
+    assert estimate(loose, jax.random.key(4), method="peak").diagnostics["peak"] == free.diagnostics["peak"]
+
+
+@pytest.mark.medium
+def test_a_restricted_posterior_from_chains_matches_importance_sampling_from_the_prior():
+    """Plain chains on the restricted problem (which are run without the restriction, their draws kept where it holds, until
+    the kept draws pass the convergence tests) against a reference that uses no chain: 400,000 prior draws weighted by the
+    likelihood, those meeting the restriction kept. The restriction leaves 5% of the posterior. The mean of the impact
+    response and of each parameter must agree within 5 standard errors of the difference: the chains' from the effective
+    sample size of the kept draws, the reference's from its weights (for a weighted mean m of x, sqrt(sum w^2 (x - m)^2))."""
+    plain, restricted = _problems()
+    posterior = estimate(restricted, jax.random.key(3), method="mcmc", **PLAIN_CHAINS, replicas=4, processes=1)
+    d = posterior.diagnostics
+    assert d["converged"] and d["counted"] == len(posterior.particles) and d["min_ess"] >= 400, d["status"]
+    assert d["plausibility"] == len(posterior.particles) / d["draws_sampled"]
+
+    def quantities(z):
+        params = plain.parameters(z)
+        return jnp.stack([_impact(plain, z), *(params[name] for name in sorted(params))])
+
+    ours = np.asarray(jax.vmap(quantities)(jnp.asarray(posterior.particles)))
+    assert np.all(ours[:, 0] >= LIMIT)
+    z = jax.lax.map(plain.draw_prior, jax.random.split(jax.random.key(11), 400_000), batch_size=20_000)
+    reference = np.asarray(jax.lax.map(quantities, z, batch_size=20_000))
+    log_likelihood = np.asarray(jax.lax.map(plain.log_likelihood, z, batch_size=20_000))
+    w = np.exp(log_likelihood - log_likelihood.max()) * (reference[:, 0] >= LIMIT)
+    w = w / w.sum()
+    assert 1.0 / np.sum(w**2) > 1000, "the reference should rest on at least 1,000 effective draws"
+    mean = w @ reference
+    se = np.hypot(np.sqrt(w**2 @ (reference - mean) ** 2), ours.std(axis=0) / np.sqrt(d["min_ess"]))
+    assert np.all(np.abs(ours.mean(axis=0) - mean) < 5 * se), (ours.mean(axis=0), mean, se)
 
 
 def test_ranges_with_a_sampler_on_a_forward_looking_model():
@@ -106,8 +138,8 @@ def test_ranges_with_a_sampler_on_a_forward_looking_model():
     dataset = simulate_data(system, solve({k: jnp.asarray(v, dtype=float) for k, v in true.items()}), jax.random.key(4), 80)
     problem = build_problem(system, solve, arrange(system, dataset, model.data))
     report = ("response(p, e[s1], horizons=0..3)",)
-    posterior = estimate(problem, jax.random.key(5), method="smc", n_draws=40, report=report, n_particles=500)
-    assert posterior.method == "smc + ranges" and posterior.diagnostics["plausibility"] == 1.0
+    posterior = estimate(problem, jax.random.key(5), method="mcmc", **PLAIN_CHAINS, replicas=4, n_draws=40, report=report, processes=1)
+    assert posterior.method == "mcmc (nuts, 1 rung) + ranges" and posterior.diagnostics["plausibility"] == 1.0
     lower, upper = posterior.diagnostics["bounds"][report[0]]
     params = jax.vmap(problem.parameters)(jnp.asarray(posterior.particles))
     rho, a, S11 = (np.asarray(params[k]) for k in ("demand.rho", "price.a", "demand.S"))
