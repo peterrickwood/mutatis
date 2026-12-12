@@ -1,5 +1,6 @@
 """The package's JAX settings: matrix products are kept off the YNNPACK library, whose products with a transposed left operand
-hold memory until a long call ends in a process pinned to one CPU, as worker processes are (decision 77)."""
+hold memory until a long call ends in a process pinned to one CPU, as worker processes are (decision 77); and SciPy's OpenBLAS
+library, which does JAX's factorisations on CPU, is told to use one thread (decision 103)."""
 
 import os
 import subprocess
@@ -47,6 +48,38 @@ done.set()
 watcher.join()
 print(max(highest) - before)
 """
+
+
+# Imports the package's settings, with SciPy's linear algebra loaded first or not, then loads it and prints how many threads
+# its OpenBLAS library has (asked of the library itself) and the setting.
+THREADS = """
+import ctypes, os, sys, warnings
+sys.path.insert(0, %r)
+warnings.simplefilter("error")
+if %r:
+    import scipy.linalg
+try:
+    import mutatis.numerics
+    warned = ""
+except RuntimeWarning as warning:
+    warned = str(warning)
+import scipy.linalg
+library = [line.split()[-1] for line in open("/proc/self/maps") if "scipy_openblas" in line][0]
+count = [getattr(ctypes.CDLL(library), name) for name in ("scipy_openblas_get_num_threads", "openblas_get_num_threads") if hasattr(ctypes.CDLL(library), name)][0]()
+print(count, os.environ.get("OPENBLAS_NUM_THREADS"), "warned" if "one thread" in warned else "quiet")
+"""
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux") or len(usable_cpus()) < 3, reason="reads the process's loaded libraries, and needs more than two CPUs to tell")
+@pytest.mark.parametrize("given, loaded_first, expected", [(None, False, "1 1 quiet"), ("2", False, "2 2 quiet"), (None, True, "several None warned")])
+def test_the_linear_algebra_library_is_told_to_use_one_thread(given, loaded_first, expected):
+    """One thread unless the setting is there already; and a warning, with nothing changed, when the library was loaded first."""
+    env = {k: v for k, v in os.environ.items() if k != "OPENBLAS_NUM_THREADS"} | {"JAX_PLATFORMS": "cpu"} | ({"OPENBLAS_NUM_THREADS": given} if given else {})
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    out = subprocess.run([sys.executable, "-c", THREADS % (root, loaded_first)], env=env, capture_output=True, text=True, check=True).stdout.split()
+    if int(out[0]) > 2:
+        out[0] = "several"      # the library's own choice: a thread for every CPU, up to a limit of its own
+    assert " ".join(out) == expected
 
 
 def test_matrix_products_are_not_given_to_ynnpack():

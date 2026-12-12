@@ -1429,3 +1429,22 @@ messages of a search, of warm-up and sampling, and within a block). Alternatives
 stored run that differs only in it (a search through the store at every request); leave the limit out and never run again
 (a run that did not converge would then be final); a progress callback passed to every sampler (a contract change, where
 logging needs none).
+
+**103. SciPy's OpenBLAS library is told to use one thread (2026-12-12; asked for by Peter, the details my choice).**
+`mutatis/_jax_config.py` sets `OPENBLAS_NUM_THREADS=1` before JAX is imported, unless the setting is there already. Why:
+on CPU, JAX's factorisations, eigenvalues and solves run in SciPy's OpenBLAS, which starts a thread for every CPU when it
+is loaded. The matrices of these models are small, so the threads do no useful work, and idle ones spin. Measured, each
+run alone on the machine (8 CPUs): a report on 500 draws of the housing model, 32.6 s and 150 s of processor time by
+default, 31.7 s and 66.5 s with the setting, the same numbers to the last digit printed; with the setting made by the
+package and nothing given, 33.3 s and 66.9 s. Earlier (2026-12-04): MARTIN's estimation 6 min 7 s by default and 6 min 8 s
+with one thread; a report on 2,400 draws of the housing model 5 min 50 s and 31.5 processor-minutes by default, 5 min 27 s
+and 11 with one thread. Two jobs side by side with the default slowed each other more than tenfold (16 draws in 153 s,
+against 12 s with one thread), which stalled two runs for three hours. The sampler's worker processes are not affected:
+each is pinned to one CPU before it loads the library, which then takes one thread by itself (checked). It is a setting
+for the whole process: NumPy's own copy of OpenBLAS reads the same variable, so NumPy's linear algebra has one thread too
+when NumPy is imported after mutatis. The library reads the setting when it is loaded, at the first use of SciPy's linear
+algebra; if that came before mutatis was imported, nothing is changed and a warning says so. Not measured: whether any
+long sampling run would be faster with more threads in the main process, which only gathers the workers' results.
+Checked: `tests/test_jax_config.py` (the library itself is asked for its thread count: one by default, a given setting
+kept, a warning when it was loaded first). Alternatives: the `threadpoolctl` package, which sets the count at run time
+whatever the order of imports (a new dependency); leaving it to whoever starts a run (the stall above).

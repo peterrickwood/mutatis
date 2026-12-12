@@ -72,7 +72,8 @@ def _answers(stored: "Result", settings: dict) -> bool:
     return stored.summary.get("converged") is not False or all(settings[k] <= had.get(k, settings[k]) for k in BUDGET if k in settings)
 
 
-def summarise(problem, posterior: Posterior, key, report=()) -> dict:
+def summarise(problem, posterior: Posterior, key, report=(), by_draw: dict | None = None) -> dict:
+    """`by_draw`: the reported quantities' draws (`_reported_draws`), if the caller has them already."""
     summary = _summarise_parameters(problem, posterior, key)
     if posterior.diagnostics.get("peak") is not None:   # each parameter's value at the highest certified peak, beside its draws
         at_peak = problem.parameters(jnp.asarray(posterior.diagnostics["peak"]))
@@ -80,20 +81,21 @@ def summarise(problem, posterior: Posterior, key, report=()) -> dict:
             if info.kind not in ("fixed", "no_prior"):
                 for label, value in zip(_element_labels(name, info.axes, problem.system.sets), np.asarray(at_peak[name]).reshape(-1)):
                     summary["parameters"][label]["peak"] = float(value)
-    summary["quantities"] = _summarise_quantities(problem, posterior, key, report)
+    summary["quantities"] = _summarise_quantities(problem, posterior, key, report, by_draw)
     for name in ("plausibility", "max_rhat", "min_ess", "divergences", "round_trips", "converged", "status", "findings", "peak_search"):
         if name in posterior.diagnostics:
             summary[name] = posterior.diagnostics[name]
     return summary
 
 
-def _summarise_quantities(problem, posterior, key, report) -> dict:
+def _summarise_quantities(problem, posterior, key, report, by_draw: dict | None = None) -> dict:
     """For each reported quantity, per element: the posterior mean, median, sd and 68% credible interval, over the draws in which
     it has a value (`draws`), with the number in which it has none (`draws_without_a_value`); or, when the rotation has no
-    prior, the set of posterior means and the 68% robust credible interval, from the ranges computed with each draw."""
+    prior, the set of posterior means and the 68% robust credible interval, from the ranges computed with each draw. The
+    quantities' draws are computed here unless they are given (`by_draw`)."""
     out = {}
     bounds = posterior.diagnostics.get("bounds", {})
-    by_draw = _quantities_by_draw(problem, posterior, key, tuple(q for q in report if q not in bounds))
+    by_draw = _reported_draws(problem, posterior, key, report) if by_draw is None else by_draw
     for quantity in report:
         if quantity in bounds:
             lower, upper = (np.asarray(b) for b in bounds[quantity])
@@ -116,6 +118,13 @@ def _equal_weight_draws(posterior, key):
     if np.allclose(posterior.weights, posterior.weights[0]):
         return jnp.asarray(posterior.particles)
     return jnp.asarray(posterior.resample(key, SUMMARY_DRAWS))
+
+
+def _reported_draws(problem, posterior, key, report) -> dict:
+    """The draws of each reported quantity that has draws (one whose ranges came with the posterior has bounds for each draw
+    instead)."""
+    bounds = posterior.diagnostics.get("bounds", {})
+    return _quantities_by_draw(problem, posterior, key, tuple(q for q in report if q not in bounds))
 
 
 def _quantities_by_draw(problem, posterior, key, quantities: tuple[str, ...]) -> dict:
@@ -250,7 +259,8 @@ def save_result(folder: str | Path, model: Model, edits: list[Edit] | tuple[Edit
     """Store a posterior for the problem built from `model` with `edits` applied, on `dataset`: the files listed at the top."""
     folder = Path(folder)
     key_summary = jax.random.split(jax.random.key(seed))[1]
-    summary = summarise(problem, posterior, key_summary, report)
+    by_draw = _reported_draws(problem, posterior, key_summary, report)   # computed once, for the summary and for the file of draws
+    summary = summarise(problem, posterior, key_summary, report, by_draw)
     edited = apply_edits(model, edits)
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "spec.yaml").write_text(dump_model(edited))
@@ -262,15 +272,14 @@ def save_result(folder: str | Path, model: Model, edits: list[Edit] | tuple[Edit
     np.savez(folder / "data.npz", dates=np.array(dataset.dates), names=np.array(list(dataset.series)),
              values=np.stack([np.asarray(v, dtype=float) for v in dataset.series.values()], axis=1))
     (folder / "summary.json").write_text(json.dumps(summary, indent=2))
-    np.savez(folder / "quantities.npz", **_quantity_draws(problem, posterior, key_summary, report))
+    np.savez(folder / "quantities.npz", **_quantity_draws(posterior, report, by_draw))
     return Result(folder, edited, record, summary)
 
 
-def _quantity_draws(problem, posterior, key, report) -> dict:
-    """Per reported quantity (by position in the report): its draws, or the lower and upper bounds of each draw."""
+def _quantity_draws(posterior, report, by_draw: dict) -> dict:
+    """Per reported quantity (by position in the report): its draws (from `by_draw`), or the lower and upper bounds of each draw."""
     out = {}
     bounds = posterior.diagnostics.get("bounds", {})
-    by_draw = _quantities_by_draw(problem, posterior, key, tuple(q for q in report if q not in bounds))
     for i, quantity in enumerate(report):
         if quantity in bounds:
             out[f"q{i}_lower"], out[f"q{i}_upper"] = (np.asarray(b) for b in bounds[quantity])

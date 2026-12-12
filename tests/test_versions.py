@@ -67,6 +67,22 @@ def test_the_time_a_run_may_take_is_not_part_of_its_key(tmp_path, monkeypatch, c
                     "already in the store", "already in the store"]
 
 
+def test_storing_a_run_computes_its_quantities_once(tmp_path, monkeypatch):
+    """The summary and the file of draws come from one computation of the reported quantities."""
+    _, dataset = flat_var_and_data()
+    model, report, calls = toy("two_variable"), ("response(y[a], u[b], horizons=0..4)",), []
+    problem = prepare(model, dataset)
+    draws = np.asarray(jax.vmap(problem.draw_prior)(jax.random.split(jax.random.key(0), 50)))
+    by_draw = runs._quantities_by_draw
+    monkeypatch.setattr(runs, "_quantities_by_draw", lambda *args: calls.append(args[3]) or by_draw(*args))
+    settings = {"route": problem.route, "start": problem.start, "method": "prior"}
+    result = runs.save_result(tmp_path / "prior", model, [], dataset, problem, Posterior(draws, np.full(50, 1 / 50), None, "prior"), settings, seed=0, report=report)
+    assert calls == [report]
+    with np.load(result.folder / "quantities.npz") as stored:
+        assert stored["q0"].shape == (50, 5)
+        np.testing.assert_allclose(stored["q0"].mean(axis=0), result.summary["quantities"][report[0]]["mean"], rtol=1e-12)
+
+
 def test_a_run_keeps_its_data_and_rebuilds_its_problem(tmp_path):
     """Stored through `save_result` with prior draws in place of a posterior, so no sampler runs."""
     _, dataset = flat_var_and_data()
