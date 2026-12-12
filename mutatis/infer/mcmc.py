@@ -67,6 +67,7 @@ The ladder's record (each rung's log-likelihood ratios) is kept so the evidence 
 (`mutatis.infer.evidence`); computing it is a separate, optional step.
 """
 
+import logging
 import time
 import warnings
 from collections.abc import Callable
@@ -85,6 +86,8 @@ from mutatis.infer.convergence import bulk_ess, split_rhat, tail_ess
 from mutatis.infer.posterior import Posterior
 from mutatis.numerics.batching import hessian, one_at_a_time
 from mutatis.numerics.parallel import Local, Workers, compile_program, usable_cpus
+
+log = logging.getLogger(__name__)   # progress, for whoever listens (the command line shows it)
 
 STEPS = ("nuts", "hmc", "random_walk")
 STARTS = ("search", "pathfinder", "prior")
@@ -111,6 +114,7 @@ ESCALATE_AFTER = 1000         # warm-up scans in slow windows after which chains
 DENSE_LIMIT = 200             # full mass matrix up to this many unknowns
 SEARCH_LIMIT = 200            # no peak search above this many unknowns (the certificate needs the full Hessian)
 CHUNK = 25                    # the most scans per compiled call; the time limit is checked between calls
+PROGRESS_SECONDS = 600.0      # within a warm-up window or a block of draws, progress is logged about this often
 CALL_SECONDS = 10.0           # calls run as many scans as take about this long (from the last call's time per scan), at least one
 FIRST_WINDOW, FIRST_SLOW_WINDOW, LAST_WINDOW = 75, 25, 50
 FIRST_BLOCK, MIN_BLOCK = 100, 100
@@ -214,7 +218,9 @@ def _mcmc(problem, key, step, rungs, reference, starts, precision, max_seconds, 
     tic = time.monotonic()
     if starts == "search":
         now = time.time()
+        log.info("peak search begins: at most %.0f s of the %.0f s allowed", SEARCH_SHARE * max_seconds, max_seconds)
         search = climber.search(key_search, min(rule.wall_deadline(), now + SEARCH_SHARE * max_seconds), free_until=now + SEARCH_FREE_SHARE * max_seconds)
+        log.info("peak search ended: %s", search.skipped or search.stopped)
         runner.unload("climb")      # its memory is needed for what follows; reloaded if the chains' peaks are checked
         if search.n_peaks:
             start, shape, fit = _starts_at_peaks(search, key_starts, R, logp_batch)
@@ -691,6 +697,7 @@ class _Climber:
             made, x, value, certified, cov = self._climb(starts, deadline)
             n_starts, n_finite, n_certified = n_starts + made, n_finite + int(np.isfinite(value).sum()), n_certified + int(certified.sum())
             new = peaks.add(x[certified], value[certified], cov[certified])[1]
+            log.info("peak search: %d starts made (peaks found: %d), %.0f s", n_starts, len(peaks.values), time.monotonic() - began)
             if time.time() > deadline:
                 stopped = f"time limit for the search reached after {n_starts:,} starts"
                 break
@@ -969,6 +976,7 @@ class _Sampler:
         self.names = names or tuple(f"z[{i}]" for i in range(size))
         self.logp_batch = logp_batch if logp_batch is not None else jax.jit(jax.vmap(log_target))
         self._chunk_fns, self._out_keys, self._scan_seconds = {}, {}, {}   # _scan_seconds: program -> the last call's time per scan
+        self._reported = time.monotonic()   # when progress within a window or block was last logged
         self.runner, self.climber = runner if runner is not None else _Runner(Local()), climber
 
     # one chain, one scan ---------------------------------------------------------------------------------------------
@@ -1172,6 +1180,8 @@ class _Sampler:
                 entry["rungs_changed"] = abs(n_new - len(betas)) > max(1, round(0.1 * len(betas)))
                 betas, track = new_betas, None
             history.append(entry)
+            log.info("warm-up: window %d (%s) done, %d scans%s, %.0f s of warm-up so far", len(history), kind, entry["scans"],
+                     f", R-hat {entry['rhat']:.3f}" if "rhat" in entry else "", time.monotonic() - began)
 
         # sampling: blocks until the convergence tests are met or time runs out
         cost["seconds"], began = time.monotonic() - began, time.monotonic()
@@ -1183,6 +1193,8 @@ class _Sampler:
             record.add(new)
             track = carry[5:8]
             verdict = rule.verdict(record.draws(), int(np.sum(np.asarray(track[2]))), len(betas), self.names)
+            log.info("sampling: %d draws per chain, largest R-hat %.3f, smallest effective sample size %.0f, %.0f s of sampling so far%s",
+                     record.scans, verdict["max_rhat"], verdict["min_ess"], time.monotonic() - began, "; converged" if verdict["converged"] else "")
             seen = max((h.get("peaks") or 0 for h in history), default=0)
             if len(betas) == 1 and seen >= 2:
                 # Chains without a ladder cannot weigh separate peaks, and chains that all ended in one peak would pass the
@@ -1251,6 +1263,9 @@ class _Sampler:
                 outs.append({k: (np.concatenate(p, axis=1) if p[0].ndim >= 2 else np.sum(p, axis=0))
                              for k, p in zip(self._out_keys[name], pieces)})
             done += sum(sizes[:taken])
+            if time.monotonic() - self._reported > PROGRESS_SECONDS:
+                self._reported = time.monotonic()
+                log.info("%s: %d of %d scans done", "warm-up window" if adapt else "block of draws", done, n_scans)
             if taken < len(sizes):
                 break
         carry = _join_replicas([jax.tree.unflatten(treedef, state) for state in states])

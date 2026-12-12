@@ -38,6 +38,35 @@ def test_run_store_reload_and_cache(tmp_path):
     assert runs.load_result(first.folder).model == first.model
 
 
+def test_the_time_a_run_may_take_is_not_part_of_its_key(tmp_path, monkeypatch, caplog):
+    """With a stand-in for the sampler (prior draws, converged only when allowed 100 seconds or more), so that only the
+    store's rule is at work: a stored run answers a request whatever the time allowed, unless it stopped short of its
+    convergence tests and the request allows more time than it had; then it is run again and replaced."""
+    _, dataset = flat_var_and_data()
+    model, allowed = toy("two_variable"), []
+
+    def stand_in(problem, key, method, max_seconds, **options):
+        allowed.append(max_seconds)
+        draws = np.asarray(jax.vmap(problem.draw_prior)(jax.random.split(key, 50)))
+        return Posterior(draws, np.full(50, 1 / 50), None, "stand-in", {"converged": max_seconds >= 100.0})
+
+    monkeypatch.setattr(runs, "estimate", stand_in)
+    caplog.set_level("INFO", logger="mutatis")
+    run = lambda seconds: runs.run(model, dataset, store=tmp_path, method="mcmc", max_seconds=seconds)
+    short = run(10.0)
+    assert short.summary["converged"] is False and short.run["settings"]["max_seconds"] == 10.0
+    assert run(5.0).summary == short.summary and run(10.0).summary == short.summary and allowed == [10.0]   # no more time allowed: the stored run answers
+    longer = run(200.0)                                                                                    # more time allowed: run again, in the same place
+    assert longer.folder == short.folder and allowed == [10.0, 200.0]
+    assert longer.summary["converged"] is True and longer.run["settings"]["max_seconds"] == 200.0
+    assert run(50.0).summary == longer.summary and run(5000.0).summary == longer.summary                   # a converged run answers whatever the time allowed
+    assert allowed == [10.0, 200.0] and len(list(tmp_path.iterdir())) == 1
+    said = [r.getMessage().split(": ", 1)[1].split(";")[0] for r in caplog.records]                        # and each request says what was done
+    assert said == ["estimating by mcmc", "stored", "already in the store", "already in the store",
+                    "the stored run did not converge in the time it had, and more is allowed now", "estimating by mcmc", "stored",
+                    "already in the store", "already in the store"]
+
+
 def test_a_run_keeps_its_data_and_rebuilds_its_problem(tmp_path):
     """Stored through `save_result` with prior draws in place of a posterior, so no sampler runs."""
     _, dataset = flat_var_and_data()
@@ -81,6 +110,28 @@ def test_the_run_command_offers_every_sampler():
     from mutatis.infer.estimate import SAMPLERS
 
     assert set(METHODS) == {"auto", *SAMPLERS}
+
+
+def test_quantities_are_computed_a_batch_of_draws_at_a_time(monkeypatch):
+    """The same values whatever the batch, including one that does not divide the number of draws: first with a made-up
+    quantity whose value is known exactly, then with a response of a model."""
+    import jax.numpy as jnp
+
+    made_up = Posterior(np.linspace(-1.0, 3.0, 9).reshape(-1, 1), np.full(9, 1 / 9), None, "made up")
+    for batch in (4, 9, 500):                              # 9 draws in batches of 4 (padded to 12 and cut back), in one batch, in a batch larger than there are draws
+        monkeypatch.setattr(runs, "DRAWS_AT_ONCE", batch)
+        monkeypatch.setattr(runs, "_quantities_at", lambda problem, z, quantities: (jnp.stack([z[0], 2 * z[0]]),))
+        np.testing.assert_array_equal(runs._quantities_by_draw(None, made_up, None, ("anything",))["anything"], made_up.particles * [1.0, 2.0])
+    monkeypatch.undo()
+    _, dataset = flat_var_and_data()
+    problem = prepare(toy("two_variable"), dataset)
+    draws = np.asarray(jax.vmap(problem.draw_prior)(jax.random.split(jax.random.key(0), 50)))
+    posterior, response = Posterior(draws, np.full(50, 1 / 50), None, "prior"), ("response(y[a], u[b], horizons=0..4)",)
+    whole = runs._quantities_by_draw(problem, posterior, None, response)[response[0]]
+    monkeypatch.setattr(runs, "DRAWS_AT_ONCE", 7)
+    in_batches = runs._quantities_by_draw(problem, posterior, None, response)[response[0]]
+    assert whole.shape == (50, 5) and np.ptp(whole, axis=0).max() > 0
+    np.testing.assert_allclose(in_batches, whole, rtol=1e-12, atol=1e-15)
 
 
 def test_draws_in_which_a_quantity_has_no_value_are_counted_and_left_out(monkeypatch):

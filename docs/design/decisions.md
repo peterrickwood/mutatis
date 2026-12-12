@@ -1407,3 +1407,25 @@ world block alone, -4936.78 for the rest alone, at a discount of 0.9). Alternati
 first (with its demand shock five times larger, which alone raises the log likelihood by 745, the world block's discount
 still gains 110); fix the discount instead of estimating it (no estimate, and the world block's misfit then only cancels if
 the two parts of the likelihood separate, which was not checked); a setting per equation (finer than anything asked for).
+
+**102. The time a run may take is not part of its key; progress is logged (2026-12-08; asked for by Peter, the details my
+choice).** Changes decision 22 in one respect. A run's key still takes in the specification after edits, the data, the seed
+and every sampler setting including the defaults in force, except the settings that say how long the run may take
+(`BUDGET` in `mutatis/versions/run.py`: `max_seconds`). The time allowed is recorded with the run as before. A stored run
+answers a request whatever the time allowed, unless it stopped short of its convergence tests and the request allows more
+time than it had; then it is run again and replaces the stored one, under the same key. So a key no longer names one
+result for ever: a run that did not converge can be replaced by one that had longer. Why: asking for a path of versions
+with a longer limit, because its last version had not converged, estimated every earlier version again (four converged
+estimations, 8 hours), since the limit was part of each key. A limit says how long to wait, not what to estimate. It was
+never a setting that fixed the result either: where a run stops when its time runs out depends on the machine. A
+converged run does depend on the limit in one way, which this rule ignores: the peak search may use up to a tenth of it,
+so a longer limit can mean more starts. Runs stored under the old keys are not found under the new ones; a store is
+brought across by renaming its folders, not by estimating again. Progress: the sampler and the store report what they
+are doing through Python's `logging` (the search's rounds, each warm-up window, each check of the draws, and within a
+long window or block about every ten minutes; for a run, whether it was taken from the store), and the command line shows
+it on standard error. Before, a run printed nothing until it ended, and a long estimation could not be told from a stuck
+one. Checked: `tests/test_versions.py` (the rule, with a stand-in for the sampler), `tests/infer/test_mcmc.py` (the
+messages of a search, of warm-up and sampling, and within a block). Alternatives: keep the limit in the key and look for a
+stored run that differs only in it (a search through the store at every request); leave the limit out and never run again
+(a run that did not converge would then be final); a progress callback passed to every sampler (a contract change, where
+logging needs none).

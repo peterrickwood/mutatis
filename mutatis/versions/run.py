@@ -1,7 +1,9 @@
 """Running a version of a model, storing the result, and comparing results.
 
-A run is keyed by everything that determines it: the specification (after edits), the data, the method settings and the random
-seed. Its folder holds:
+A run is keyed by everything that says what is estimated and how: the specification (after edits), the data, the method
+settings and the random seed. The time a run may take (`BUDGET`) is recorded with it and is not part of its key: a stored
+run answers a request whatever the time allowed, unless it stopped short of its convergence tests and the request allows
+more time than it had, in which case it is run again and replaced (decision 102). Its folder holds:
 
     spec.yaml       the specification that was estimated
     run.json        the key, the edits applied, a fingerprint of the data, the settings, and the method used
@@ -14,6 +16,7 @@ seed. Its folder holds:
 import hashlib
 import inspect
 import json
+import logging
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -33,6 +36,10 @@ from mutatis.spec.yaml_io import dump_model, load_model, model_to_dict
 from mutatis.versions.pipeline import prepare
 
 SUMMARY_DRAWS = 4000
+DRAWS_AT_ONCE = 500         # quantities are computed for this many draws at a time, since the working memory of every draw in a batch is held at once
+BUDGET = ("max_seconds",)   # settings that say how long a run may take, not what it estimates: recorded, and left out of the key
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -53,8 +60,16 @@ def data_fingerprint(dataset: Dataset) -> str:
 
 
 def run_key(model: Model, dataset: Dataset, settings: dict, seed: int) -> str:
+    settings = {k: v for k, v in settings.items() if k not in BUDGET}
     payload = json.dumps({"model": model_to_dict(model), "data": data_fingerprint(dataset), "settings": settings, "seed": seed}, sort_keys=True, default=str)
     return hashlib.sha256(payload.encode()).hexdigest()[:16]
+
+
+def _answers(stored: "Result", settings: dict) -> bool:
+    """Whether a stored run answers a request with these settings (the same in everything but the time allowed): it does
+    unless it stopped short of its convergence tests and the request allows more time than it had."""
+    had = stored.run["settings"]
+    return stored.summary.get("converged") is not False or all(settings[k] <= had.get(k, settings[k]) for k in BUDGET if k in settings)
 
 
 def summarise(problem, posterior: Posterior, key, report=()) -> dict:
@@ -104,11 +119,18 @@ def _equal_weight_draws(posterior, key):
 
 
 def _quantities_by_draw(problem, posterior, key, quantities: tuple[str, ...]) -> dict:
-    """Each of the quantities at every (equal-weight) draw, as an array (draws, elements)."""
+    """Each of the quantities at every (equal-weight) draw, as an array (draws, elements). Computed `DRAWS_AT_ONCE` draws at a
+    time, so that the memory needed does not grow with the number of draws (a scenario of the housing model of stage 4 takes
+    about 4.4 MB a draw: 39 GB for the 8,832 draws of one run, all at once). The draws are padded to whole batches, because an
+    uneven last batch would be compiled as a second copy of the code."""
     if not quantities:
         return {}
-    values = jax.vmap(lambda z: _quantities_at(problem, z, quantities))(_equal_weight_draws(posterior, key))
-    return {quantity: np.asarray(v).reshape(len(v), -1) for quantity, v in zip(quantities, values)}
+    draws = _equal_weight_draws(posterior, key)
+    n = draws.shape[0]
+    batch = min(DRAWS_AT_ONCE, n)
+    padded = jnp.concatenate([draws, jnp.broadcast_to(draws[-1], ((-n) % batch,) + draws.shape[1:])])
+    values = jax.lax.map(lambda z: _quantities_at(problem, z, quantities), padded, batch_size=batch)
+    return {quantity: np.asarray(v)[:n].reshape(n, -1) for quantity, v in zip(quantities, values)}
 
 
 def _quantities_at(problem, z, quantities: tuple[str, ...]) -> tuple:
@@ -211,9 +233,16 @@ def run(model: Model, dataset: Dataset, store: str | Path = "results", edits: li
     settings = {"route": problem.route, "start": problem.start, "method": method, **defaults, **options, "report": list(report)}  # every setting
     folder = Path(store) / run_key(edited, dataset, settings, seed)
     if (folder / "summary.json").exists():
-        return load_result(folder)
+        stored = load_result(folder)
+        if _answers(stored, settings):
+            log.info("run %s (%s): already in the store", folder.name, edited.name)
+            return stored
+        log.info("run %s (%s): the stored run did not converge in the time it had, and more is allowed now", folder.name, edited.name)
+    log.info("run %s (%s): estimating by %s", folder.name, edited.name, method)
     posterior = estimate(problem, jax.random.split(jax.random.key(seed))[0], method=method, **options)
-    return save_result(folder, model, edits, dataset, problem, posterior, settings, seed, report)
+    result = save_result(folder, model, edits, dataset, problem, posterior, settings, seed, report)
+    log.info("run %s (%s): stored%s", folder.name, edited.name, f"; {result.summary['status']}" if "status" in result.summary else "")
+    return result
 
 
 def save_result(folder: str | Path, model: Model, edits: list[Edit] | tuple[Edit, ...], dataset: Dataset, problem, posterior: Posterior, settings: dict, seed: int,

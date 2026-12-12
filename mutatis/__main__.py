@@ -13,6 +13,7 @@ Every model goes through the same commands; nothing here knows what kind of mode
 """
 
 import argparse
+import logging
 import sys
 from pathlib import Path
 
@@ -64,6 +65,8 @@ def main(argv=None) -> int:
     ins.add_argument("--port", type=int, default=8765)
     ins.add_argument("--host", default="127.0.0.1", help="the address to listen on; the default answers this computer only")
     args = parser.parse_args(argv)
+    logging.basicConfig(stream=sys.stderr, format="%(asctime)s  %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
+    logging.getLogger("mutatis").setLevel(logging.INFO)   # progress as it happens: what is estimated or taken from the store, and how far a sampler has got
 
     if args.command == "inspect":
         from mutatis.web.server import serve

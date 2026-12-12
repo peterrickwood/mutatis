@@ -254,9 +254,11 @@ def test_search_stops_once_enough_starts_find_nothing_new_and_states_its_detecti
     assert _climber(two).search(jax.random.key(0), float("inf"), target=64).n_peaks == 2
 
 
-def test_search_stops_at_its_time_limit():
+def test_search_stops_at_its_time_limit(caplog):
+    caplog.set_level("INFO", logger="mutatis")
     search = _climber(_normal_target(d=5)).search(jax.random.key(0), 0.0)   # deadline already passed: one call, of one climb
     assert search.n_starts == 1 and "time limit" in search.stopped
+    assert [r.getMessage().split(",")[0] for r in caplog.records] == ["peak search: 1 starts made (peaks found: 1)"]   # each round of climbs is reported as it ends
 
 
 def test_a_search_past_its_free_time_makes_only_the_starts_it_must():
@@ -399,11 +401,13 @@ def test_calls_are_sized_from_the_time_a_scan_takes():
     assert _call_sizes(3, 3 * CALL_SECONDS) == [1, 1, 1]                # a scan longer than CALL_SECONDS: the limit is checked after each
 
 
-def test_how_scans_are_split_into_calls_does_not_change_the_draws(monkeypatch):
+def test_how_scans_are_split_into_calls_does_not_change_the_draws(monkeypatch, caplog):
     """Calls of one scan each and calls of CHUNK scans give the same draws, to the last bit: so a run's draws follow from its
-    seed, whatever the machine's speed did to the calls' sizes."""
+    seed, whatever the machine's speed did to the calls' sizes. Progress within a window or block is reported between calls."""
     import mutatis.infer.mcmc as mcmc_module
 
+    caplog.set_level("INFO", logger="mutatis")
+    monkeypatch.setattr(mcmc_module, "PROGRESS_SECONDS", 0.0)   # so that every call reports
     target = _normal_target(d=3)
     log_target = lambda z: target.log_prior(z) + target.log_likelihood(z)
     start = jax.vmap(target.draw_prior)(jax.random.split(jax.random.key(100), 4))
@@ -417,6 +421,8 @@ def test_how_scans_are_split_into_calls_does_not_change_the_draws(monkeypatch):
     assert set(sizes[0]) == {1} and max(sizes[1]) == CHUNK and sum(sizes[0]) == sum(sizes[1])
     np.testing.assert_array_equal(runs[0].particles, runs[1].particles)
     assert runs[0].diagnostics["round_trips"] == runs[1].diagnostics["round_trips"]
+    messages = [r.getMessage() for r in caplog.records]
+    assert "block of draws: 60 of 60 scans done" in messages and any(m.startswith("warm-up window: ") for m in messages)
 
 
 def test_exact_ladder_respacing_evens_out_the_exchanges():
@@ -460,11 +466,15 @@ def _assert_matches_normal(posterior, target):
     np.testing.assert_allclose(posterior.sd() / np.sqrt(target.post_var), 1.0, atol=5 / np.sqrt(2 * ess))
 
 
-def test_single_rung_nuts_on_a_normal_target():
+def test_single_rung_nuts_on_a_normal_target(caplog):
+    caplog.set_level("INFO", logger="mutatis")
     target = NormalMean(np.array([1.0, -2.0]) + np.random.default_rng(0).normal(size=(30, 2)))
     posterior = nuts(target, jax.random.key(0), n_chains=2, processes=1)
     d = posterior.diagnostics
     assert d["rungs"] == 1 and d["ladder"] is None and d["converged"], d["status"]
+    messages = [r.getMessage() for r in caplog.records]   # progress as it happens: each warm-up window, then each check of the draws
+    assert sum(m.startswith("warm-up: window ") for m in messages) == len(d["warmup"])
+    assert messages[-1].startswith(f"sampling: {d['draws_per_chain']} draws per chain") and messages[-1].endswith("; converged")
     assert d["max_rhat"] < 1.01 and d["min_ess"] >= 400      # the default standard (decision 83)
     _assert_matches_normal(posterior, target)
 
