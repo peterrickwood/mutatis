@@ -234,6 +234,37 @@ def test_a_setting_the_method_does_not_have_is_an_error(tmp_path, capsys):
             main(command + wrong)
 
 
+def test_a_value_a_setting_does_not_accept_is_an_error_that_says_what_it_takes(tmp_path, capsys):
+    """A value of the wrong kind (a word for a number) and a value the method refuses (a number out of range) both end the
+    run before anything is estimated, with a message that names the setting: in code as a `SettingError`, and on the
+    command line as that message alone (no traceback) and exit status 2."""
+    from mutatis.__main__ import main
+    from mutatis.infer.estimate import SettingError
+    from mutatis.spec.yaml_io import dump_model
+
+    model = toy("two_variable")                       # proper priors, so the general sampler and the peak method apply
+    system = compile_model(model)
+    dataset = simulate_data(system, solver(system)({k: jnp.asarray(v, dtype=float) for k, v in PARAMS["two_variable"].items()}), jax.random.key(0), 120, start_state=np.zeros(2))
+    with pytest.raises(SettingError, match="the setting tail_ess of the method mcmc takes a whole number, not 'many'"):
+        runs.run(model, dataset, store=tmp_path / "store", method="mcmc", tail_ess="many")
+    with pytest.raises(SettingError, match="the setting max_kept of the method mcmc takes a whole number or a word, not 2000.5"):
+        runs.run(model, dataset, store=tmp_path / "store", method="mcmc", max_kept=2000.5)
+    with pytest.raises(SettingError, match="rhat must be above 1"):
+        runs.run(model, dataset, store=tmp_path / "store", method="mcmc", rhat=1.0)
+    (tmp_path / "model.yaml").write_text(dump_model(model)); dataset.write_csv(tmp_path / "data.csv")
+    command = ["run", str(tmp_path / "model.yaml"), "--data", str(tmp_path / "data.csv"), "--store", str(tmp_path / "store")]
+    for options, message in ((["--method", "mcmc", "--set", "tail_ess=many"], "the setting tail_ess of the method mcmc takes a whole number, not 'many'"),
+                             (["--method", "mcmc", "--max-kept", "none"], "max_kept is 'all' or a whole number of at least 100"),
+                             (["--method", "mcmc", "--set", "step=walk"], "unknown step rule 'walk': use one of nuts, hmc, random_walk"),
+                             (["--method", "mcmc", "--replicas", "1"], "replicas is 'auto' or a whole number of at least 2"),
+                             (["--method", "peak", "--smallest-peak", "0"], "miss_probability and smallest_peak are between 0 and 1"),
+                             (["--method", "peak", "--draws", "0"], "processes and n_draws are whole numbers of at least 1")):
+        assert main(command + options) == 2
+        printed = capsys.readouterr().err
+        assert message in printed and "Traceback" not in printed
+    assert not (tmp_path / "store").exists() or not any((tmp_path / "store").iterdir())      # nothing was estimated or stored
+
+
 def test_parameters_are_summarised_from_the_draws_themselves():
     """With equal weights every draw is used once: the summary is the draws' own mean and quantiles, whatever the key. With
     unequal weights the draws are picked by weight, so a draw with all the weight is the summary."""

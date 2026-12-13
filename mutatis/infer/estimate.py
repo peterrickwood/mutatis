@@ -15,13 +15,16 @@ does not apply).
 """
 
 import inspect
+import numbers
+import types
+import typing
 
 import jax
 import numpy as np
 
 from mutatis import _jax_config  # noqa: F401
 from mutatis.infer.mcmc import mcmc, peak
-from mutatis.infer.posterior import Posterior
+from mutatis.infer.posterior import Posterior, SettingError
 from mutatis.infer.regression import NotApplicable, regression_posterior
 from mutatis.infer.restricted import ranges_posterior
 from mutatis.numerics.batching import in_batches
@@ -99,8 +102,33 @@ def _ranges_apply(problem) -> bool:
     return bool(problem.no_prior_unknowns) and all(u.prior.proper for u in problem.parameter_unknowns)
 
 
-class SettingError(ValueError):
-    """An option given to a method that has no such setting."""
+KINDS = {int: "a whole number", float: "a number", str: "a word", bool: "true or false", type(None): "nothing"}   # the plain types a setting can state, in words
+
+
+def _kinds(hint) -> tuple | None:
+    """The plain types a setting's stated type allows (a type in `KINDS`, or a union of them); None for anything else, which
+    is left to the method to check."""
+    members = typing.get_args(hint) if typing.get_origin(hint) in (typing.Union, types.UnionType) else (hint,)
+    return members if all(m in KINDS for m in members) else None
+
+
+def _is_a(value, kind) -> bool:
+    if kind is float:
+        return isinstance(value, numbers.Real) and not isinstance(value, bool)
+    if kind is int:
+        return isinstance(value, numbers.Integral) and not isinstance(value, bool)
+    return isinstance(value, kind)
+
+
+def _check_types(chosen: str, takers, options: dict) -> None:
+    """Each option's value is of the type its setting states (in the signatures of `takers`, the functions the options go
+    to), or a `SettingError` says what the setting takes. Without this a word given for a number fails somewhere inside the
+    method, with an error that does not name the setting."""
+    hints = {name: hint for taker in takers for name, hint in typing.get_type_hints(taker).items()}
+    for name, value in options.items():
+        kinds = _kinds(hints[name]) if name in hints else None
+        if kinds is not None and not any(_is_a(value, kind) for kind in kinds):
+            raise SettingError(f"the setting {name} of the method {chosen} takes {' or '.join(KINDS[kind] for kind in kinds)}, not {value!r}")
 
 
 def settings(method: str) -> dict:
@@ -110,15 +138,17 @@ def settings(method: str) -> dict:
 
 def estimate(problem, key, method: str = "auto", **options) -> Posterior:
     """Draws from the posterior of `problem`, by `method` with `options` over its default settings. An option the method does
-    not take is an error."""
+    not take, or a value of another type than the setting states, is a `SettingError`, as is a value the method itself refuses."""
     chosen = choose_method(problem) if method == "auto" else method
     if chosen not in SAMPLERS:
         raise ValueError(f"unknown method {chosen!r}: use auto or one of {', '.join(SAMPLERS)}")
-    taken = set(settings(chosen))
+    taken, takers = set(settings(chosen)), [SAMPLERS[chosen]]
     if chosen != "exact_regression" and _ranges_apply(problem):   # the ranges step's own settings, beside the sampler's
         taken |= set(inspect.signature(ranges_posterior).parameters) - {"problem", "key", "sampler", "options"}
+        takers.append(ranges_posterior)
     if set(options) - taken:
         raise SettingError(f"the method {chosen} has no setting {', '.join(sorted(set(options) - taken))}; its settings are {', '.join(sorted(taken))}")
+    _check_types(chosen, takers, options)
     parts = problem.components() if chosen != "exact_regression" and hasattr(problem, "components") else [problem]
     if len(parts) > 1:   # independent parts, each estimated alone (the exact formula already works block by block)
         keys = jax.random.split(key, len(parts) + 1)

@@ -7,6 +7,12 @@ import jax.numpy as jnp
 import numpy as np
 
 
+class SettingError(ValueError):
+    """A setting given to a method that the method cannot take: a name it has no setting for, or a value the setting does not
+    accept. Raised before any estimation is done, so that whoever gave it (the command line prints the message) can put it
+    right."""
+
+
 @dataclass(frozen=True)
 class Posterior:
     particles: np.ndarray                  # (draws, unknowns), unconstrained

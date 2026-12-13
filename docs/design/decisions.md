@@ -1635,3 +1635,17 @@ Alternative: every fixed number a setting; not taken, because nothing yet shows 
 setting becomes part of every run's key. The 17 stored runs of the two methods were renamed again, their records given
 the new settings at their defaults. Those are the values the runs were made with, except `max_kept`: the 14 sampler
 runs were made with 10,000 and are recorded with 50,000, which gives the same draws because none was thinned.
+
+**112. A setting given a value it cannot take is one kind of error, raised before anything is estimated, and the
+command line prints its message alone (2026-12-13; asked for by Peter).** Before: a value a method refused (R-hat
+limit 1.0, 1 chain) ended the command with the sampler's own error and a traceback, and a value of the wrong kind (a
+word where a number belongs) failed somewhere inside the method with an error that did not name the setting. Now both
+are a `SettingError` (in `mutatis/infer/posterior.py`, beside what every sampler returns), as a name the method has no
+setting for already was (decision 107): `estimate()` checks each given value against the type the method states for
+that setting in its signature, plain types only (`_check_types`), and the checks the sampler and the peak method make
+of their own settings raise it. The command line prints the message and ends with status 2. Added with it: checks that
+the numbers of rungs and of steps are at least 1, that `dense_limit` is not negative and that `target_acceptance` is
+between 0 and 1, which nothing checked. Not changed: errors that are not about a setting (a method that does not apply
+to the problem, a search that finds no peak) keep their own types and still end the command with a traceback.
+Alternative: catch every error of the sampler on the command line; not taken, because an error from inside a run that
+has gone wrong needs its traceback.

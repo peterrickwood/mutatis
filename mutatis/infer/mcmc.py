@@ -84,7 +84,7 @@ from blackjax.optimizers.lbfgs import minimize_lbfgs
 
 from mutatis import _jax_config  # noqa: F401
 from mutatis.infer.convergence import bulk_ess, counted_diagnostics, split_rhat, tail_ess
-from mutatis.infer.posterior import Posterior
+from mutatis.infer.posterior import Posterior, SettingError
 from mutatis.numerics.batching import hessian, one_at_a_time
 from mutatis.numerics.parallel import Local, Workers, compile_program, usable_cpus
 
@@ -183,35 +183,37 @@ def mcmc(problem, key, step: str = "nuts", rungs="decide", reference: str = "aut
     work done on the draws afterwards; "all" keeps every draw, however many (decision 111)."""
     clock = time.monotonic()
     if step not in STEPS:
-        raise MCMCError(f"unknown step rule {step!r}: use one of {', '.join(STEPS)}")
+        raise SettingError(f"unknown step rule {step!r}: use one of {', '.join(STEPS)}")
     if starts not in STARTS:
-        raise MCMCError(f"unknown starts {starts!r}: use one of {', '.join(STARTS)}")
+        raise SettingError(f"unknown starts {starts!r}: use one of {', '.join(STARTS)}")
     if not getattr(problem, "gradient_ready", True):
         raise MCMCError("this problem has unknowns that cannot be moved (a rotation, or no prior); use the exact formula")
     if rungs not in ("decide", "auto") and (not isinstance(rungs, int) or rungs < 1):
-        raise MCMCError("rungs is 'decide', 'auto' or a whole number of at least 1")
+        raise SettingError("rungs is 'decide', 'auto' or a whole number of at least 1")
     if replicas != "auto" and (not isinstance(replicas, int) or replicas < 2):
-        raise MCMCError("replicas is 'auto' or a whole number of at least 2 (agreement between replicas is a convergence test)")
+        raise SettingError("replicas is 'auto' or a whole number of at least 2 (agreement between replicas is a convergence test)")
     if processes != "auto" and (not isinstance(processes, int) or processes < 1):
-        raise MCMCError("processes is 'auto' or a whole number of at least 1")
+        raise SettingError("processes is 'auto' or a whole number of at least 1")
     if not precision > 0 or not max_seconds > 0:
-        raise MCMCError("precision and max_seconds must be positive")
+        raise SettingError("precision and max_seconds must be positive")
+    if min(initial_rungs, max_rungs, hmc_max_steps, random_walk_steps) < 1 or dense_limit < 0 or (target_acceptance is not None and not 0 < target_acceptance < 1):
+        raise SettingError("initial_rungs, max_rungs, hmc_max_steps and random_walk_steps are at least 1, dense_limit is not negative, and target_acceptance is between 0 and 1")
     if not rhat > 1 or tail_ess < 0 or round_trips < 0:
-        raise MCMCError("rhat must be above 1, and tail_ess and round_trips not negative")
+        raise SettingError("rhat must be above 1, and tail_ess and round_trips not negative")
     if not 0 < miss_probability < 1 or not 0 < smallest_peak < 1 or not 0 < search_share <= 1 or search_limit < 0:
-        raise MCMCError("miss_probability and smallest_peak are between 0 and 1, search_share is above 0 and at most 1, and search_limit is not negative")
+        raise SettingError("miss_probability and smallest_peak are between 0 and 1, search_share is above 0 and at most 1, and search_limit is not negative")
     if not valley > 0 or not 0 <= minor_peak < 1 or not warmup_rhat > 1 or ladder_after < 0:
-        raise MCMCError("valley is positive, minor_peak is at least 0 and below 1, warmup_rhat is above 1, and ladder_after is not negative")
+        raise SettingError("valley is positive, minor_peak is at least 0 and below 1, warmup_rhat is above 1, and ladder_after is not negative")
     if max_kept != "all" and (not isinstance(max_kept, int) or max_kept < MIN_BLOCK):
-        raise MCMCError(f"max_kept is 'all' or a whole number of at least {MIN_BLOCK}")
+        raise SettingError(f"max_kept is 'all' or a whole number of at least {MIN_BLOCK}")
     proper = getattr(problem, "proper", True)
     if starts == "prior" and not proper:
-        raise MCMCError("cannot start from prior draws: the prior is improper; use starts='search' or 'pathfinder'")
+        raise SettingError("cannot start from prior draws: the prior is improper; use starts='search' or 'pathfinder'")
     reference = ("prior" if proper else "fitted") if reference == "auto" else reference
     if reference not in ("prior", "fitted"):
-        raise MCMCError(f"unknown reference {reference!r}: use auto, prior or fitted")
+        raise SettingError(f"unknown reference {reference!r}: use auto, prior or fitted")
     if reference == "prior" and not proper and rungs != 1:
-        raise MCMCError("the ladder cannot end at an improper prior; use reference='fitted'")
+        raise SettingError("the ladder cannot end at an improper prior; use reference='fitted'")
 
     hw = hardware()
     R, n_processes = _plan(hw, replicas, processes)
@@ -339,11 +341,11 @@ def peak(problem, key, n_draws: int = 2000, max_seconds: float = 600.0, processe
     if not getattr(problem, "gradient_ready", True):
         raise MCMCError("this problem has unknowns that cannot be moved (a rotation, or no prior); use the exact formula")
     if not isinstance(processes, int) or processes < 1 or not max_seconds > 0 or n_draws < 1:
-        raise MCMCError("processes and n_draws are whole numbers of at least 1, and max_seconds is positive")
+        raise SettingError("processes and n_draws are whole numbers of at least 1, and max_seconds is positive")
     if not 0 < miss_probability < 1 or not 0 < smallest_peak < 1 or search_limit < 0:
-        raise MCMCError("miss_probability and smallest_peak are between 0 and 1, and search_limit is not negative")
+        raise SettingError("miss_probability and smallest_peak are between 0 and 1, and search_limit is not negative")
     if not valley > 0 or not 0 <= minor_peak < 1:
-        raise MCMCError("valley is positive, and minor_peak is at least 0 and below 1")
+        raise SettingError("valley is positive, and minor_peak is at least 0 and below 1")
     log_target = lambda z: problem.log_prior(z) + problem.log_likelihood(z)
     logp_batch = jax.jit(jax.vmap(log_target))
     executor = Workers(usable_cpus()[:processes]) if processes > 1 else Local()

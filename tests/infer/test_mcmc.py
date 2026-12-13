@@ -23,6 +23,7 @@ from mutatis.infer.mcmc import (CALL_SECONDS, CHUNK, MAX_WINDOW, SHAPE_DRAWS_PER
                                 _Tests, climbs_needed, hardware, mcmc, split_rhat)
 from mutatis.numerics.parallel import Local, compile_program
 from mutatis.infer.problem import build_problem
+from mutatis.infer.posterior import SettingError
 from tests.infer.targets import PLAIN_CHAINS, NormalMean, TwoPeaks
 from tests.infer.test_routes import setup
 
@@ -134,9 +135,9 @@ def test_how_strict_the_convergence_tests_are_is_a_setting():
     assert _convergence(draws, 0, 1, 0.05, tests=_Tests(rhat=1.5, tail_ess=0))["converged"]
     laddered = lambda trips, wanted: _convergence(draws, trips, 3, 0.05, tests=_Tests(round_trips=wanted))
     assert laddered(8, 2)["converged"] and not laddered(8, 3)["converged"] and "want at least 12" in laddered(8, 3)["findings"][0]
-    with pytest.raises(MCMCError, match="rhat must be above 1"):
+    with pytest.raises(SettingError, match="rhat must be above 1"):
         mcmc(_normal_target(), jax.random.key(0), rhat=1.0)
-    with pytest.raises(MCMCError, match="miss_probability and smallest_peak are between 0 and 1"):
+    with pytest.raises(SettingError, match="miss_probability and smallest_peak are between 0 and 1"):
         mcmc(_normal_target(), jax.random.key(0), smallest_peak=0.0)
 
 
@@ -332,7 +333,7 @@ def test_what_counts_as_separate_peaks_is_a_setting():
     assert joined.n_peaks == 1 and joined.n_certified == 64 and joined.minor_peak == 0.25
     points = np.array([[-3.0], [3.0]])
     assert _climber(two).count_peaks(points, float("inf")) == 2 and _climber(two, valley=1e6).count_peaks(points, float("inf")) == 1
-    with pytest.raises(MCMCError, match="valley is positive"):
+    with pytest.raises(SettingError, match="valley is positive"):
         mcmc(_normal_target(), jax.random.key(0), valley=0.0)
 
 
@@ -349,7 +350,7 @@ def test_when_warm_up_ends_and_when_a_ladder_is_added_are_settings():
     assert sampler()._needs_ladder(disagreeing) is None
     assert sampler(ladder_after=100)._needs_ladder(disagreeing) == "the chains still disagreed after 200 warm-up scans (R-hat 1.20)"
     assert sampler(ladder_after=100, warmup_rhat=1.3)._needs_ladder(disagreeing) is None      # at 1.2 they agree closely enough
-    with pytest.raises(MCMCError, match="warmup_rhat is above 1"):
+    with pytest.raises(SettingError, match="warmup_rhat is above 1"):
         mcmc(_normal_target(), jax.random.key(0), warmup_rhat=1.0)
 
 
@@ -365,7 +366,7 @@ def test_the_most_draws_kept_for_each_chain_is_a_setting():
     unlimited = run(max_kept="all")
     assert {k: unlimited[k] for k in ("thinned_by", "draws_per_chain", "max_rhat", "min_ess")} == {k: every[k] for k in ("thinned_by", "draws_per_chain", "max_rhat", "min_ess")}
     for refused in (10, "none"):
-        with pytest.raises(MCMCError, match="max_kept is 'all' or a whole number of at least 100"):
+        with pytest.raises(SettingError, match="max_kept is 'all' or a whole number of at least 100"):
             mcmc(_normal_target(), jax.random.key(0), max_kept=refused)
 
 
@@ -449,14 +450,18 @@ def test_replicas_and_processes_from_the_hardware(monkeypatch):
 
 def test_refusals():
     target = _normal_target()
-    with pytest.raises(MCMCError, match="step rule"):
+    with pytest.raises(SettingError, match="step rule"):
         mcmc(target, jax.random.key(0), step="gibbs")
-    with pytest.raises(MCMCError, match="rungs"):
+    with pytest.raises(SettingError, match="rungs"):
         mcmc(target, jax.random.key(0), rungs=0)
-    with pytest.raises(MCMCError, match="replicas"):
+    with pytest.raises(SettingError, match="replicas"):
         mcmc(target, jax.random.key(0), replicas=1)
-    with pytest.raises(MCMCError, match="positive"):
+    with pytest.raises(SettingError, match="positive"):
         mcmc(target, jax.random.key(0), precision=0.0)
+    with pytest.raises(SettingError, match="hmc_max_steps and random_walk_steps are at least 1"):
+        mcmc(target, jax.random.key(0), hmc_max_steps=0)
+    with pytest.raises(SettingError, match="target_acceptance is between 0 and 1"):
+        mcmc(target, jax.random.key(0), target_acceptance=1.5)
 
 
 def test_time_limit_returns_the_draws_and_says_loudly_they_are_suspect():
@@ -734,7 +739,7 @@ class _FlatMean(NormalMean):
 def test_ladder_with_an_improper_prior_uses_a_fitted_reference():
     rng = np.random.default_rng(0)
     target = _FlatMean(rng.normal(size=4) + rng.normal(size=(50, 4)))
-    with pytest.raises(MCMCError, match="improper"):
+    with pytest.raises(SettingError, match="improper"):
         mcmc(target, jax.random.key(0), starts="prior")
     posterior = mcmc(target, jax.random.key(0), rungs="auto", processes=1)
     assert posterior.diagnostics["reference"] == "fitted"
