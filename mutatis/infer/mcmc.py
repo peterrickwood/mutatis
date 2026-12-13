@@ -14,7 +14,7 @@ warm-up finds separate peaks (decision 82).
   point is certified a peak (the density falls in every direction there: minus the Hessian is positive definite; and the
   predicted further rise, half the Newton decrement, is below 1e-8). End points that cannot be certified are not peaks and
   are left out. Certified peaks are told apart by the posterior density between them: two are separate when it dips by more
-  than 2 log units on the straight line from one to the other. How long the search goes on is the caller's statement of
+  than `valley` (2) log units on the straight line from one to the other. How long the search goes on is the caller's statement of
   what it may miss (decision 110): a peak reached from the share `smallest_peak` of starting draws is to have at most the
   chance `miss_probability` of being missed by every climb, which is N climbs with (1 - smallest_peak)^N <=
   miss_probability (299 at the defaults, 1 in 100 and 1 in 20). It stops sooner only at the share `search_share` of
@@ -22,7 +22,7 @@ warm-up finds separate peaks (decision 82).
   1 - miss_probability^(1/N) of starting draws could have been missed. The certificate needs the full Hessian, so there
   is no search above `search_limit` unknowns (200). Each peak's share of the probability is
   taken from the normal approximation there (its height times its volume). Chains start from draws of the normal
-  approximations at the peaks with at least 1 in 10,000 of the probability, in turn, and the starting shape is the
+  approximations at the peaks with at least the share `minor_peak` (1 in 10,000) of the probability, in turn, and the starting shape is the
   covariance at the peak with the largest share: what the usual practice for these models hands its sampler (the mode and
   the curvature there). Where no climb ends at a certified peak, and with `pathfinder`, chains start from Pathfinder runs
   from prior draws (Zhang, Carpenter, Gelman and Vehtari, JMLR 2022), with one scale per unknown from their draws.
@@ -36,7 +36,7 @@ warm-up finds separate peaks (decision 82).
   automatic rungs their number is set from the estimated "communication barrier" (the sum of rejection rates along the
   ladder; about twice it is enough).
   `rungs="decide"` (the default): no ladder unless the data call for one: the search found two or more peaks that matter,
-  or during warm-up the chains settle in separate peaks, or still disagree after 1,000 scans of warm-up. Plain chains
+  or during warm-up the chains settle in separate peaks, or still disagree after `ladder_after` (1,000) scans of warm-up. Plain chains
   cannot weigh separate peaks, and on strongly curved peaks they have been confidently wrong (decision 43), which is why
   `rungs="auto"` (always a ladder, with an automatic number of rungs) was the default before; it costs every scan one
   trajectory per rung, too much where a gradient is expensive (decision 82). A whole number fixes the rungs; 1 is
@@ -48,13 +48,13 @@ warm-up finds separate peaks (decision 82).
   climbs and the Pathfinder runs are spread over the same processes. Every program is compiled once, here, and sent to the
   processes compiled.
 - **Stopping**: never a fixed number of draws. Warm-up runs in windows (Stan's: a first window, slow windows doubling in
-  length, a last window) and ends after a slow window in which the chains agree (R-hat below 1.05) and the ladder's rung
+  length, a last window) and ends after a slow window in which the chains agree (R-hat below `warmup_rhat`, 1.05) and the ladder's rung
   count has settled. Sampling then runs in blocks, each at least half as long as all before it, until every unknown has
   rank-normalised split R-hat below `rhat` (1.01), a bulk effective sample size of at least (1 / precision)^2 (so the Monte Carlo
   error of each posterior mean is at most `precision` posterior standard deviations; 400 at the default 0.05, decision 83),
   a tail effective sample size of at least `tail_ess` (400; together the minimum Vehtari and others, 2021, recommend), and, with a
   ladder, at least `round_trips` (2) round trips per replica from the reference end to the posterior end and back. If `max_seconds` runs out first, the draws so far are returned with `converged` False, a
-  `status` saying what was not met, and a `NotConvergedWarning`. At most 10,000 draws per chain are kept: past that the
+  `status` saying what was not met, and a `NotConvergedWarning`. At most `max_kept` (50,000; or "all", for no limit) draws per chain are kept: past that the
   kept draws are thinned to every second one (and every second scan from then on), so a long run's memory stays bounded;
   the tests are then judged on the thinned draws, which only makes them stricter. Slow warm-up windows stop doubling at
   3,200 scans.
@@ -94,12 +94,12 @@ STEPS = ("nuts", "hmc", "random_walk")
 STARTS = ("search", "pathfinder", "prior")
 TARGET_ACCEPTANCE = {"nuts": 0.8, "hmc": 0.8, "random_walk": 0.234}
 RHAT_LIMIT = 1.01             # the default of the setting `rhat`: every unknown, over the kept draws
-WARMUP_RHAT_LIMIT = 1.05      # over one warm-up window: the chains have found the same distribution
+WARMUP_RHAT_LIMIT = 1.05      # the default of the setting `warmup_rhat`. Over one warm-up window: the chains have found the same distribution
 TAIL_ESS = 400                # the default of the setting `tail_ess` (Vehtari and others, 2021)
 ROUND_TRIPS_PER_REPLICA = 2   # the default of the setting `round_trips`. With a ladder: states have travelled from the reference end to the posterior end and back
-VALLEY = 2.0                  # log-density dip on the line between two points that puts them in different peaks
+VALLEY = 2.0                  # the default of the setting `valley`: the log-density dip on the line between two points that puts them in different peaks
 SEARCH_BATCH = 8              # the most climbs per compiled call; the time limit is checked between calls
-MINOR_PEAK = 1e-4             # a peak with less than this share of the probability (normal approximation at each peak) gets no chains
+MINOR_PEAK = 1e-4             # the default of the setting `minor_peak`: a peak with less than this share of the probability (normal approximation at each peak) gets no chains
 HESSIAN_BATCH = 8             # directions of the Hessian computed at once (mutatis.numerics.batching: the fastest measured)
 MISS_PROBABILITY = 0.05       # the defaults of the settings `miss_probability` and `smallest_peak`: the search makes the climbs that leave a peak
 SMALLEST_PEAK = 0.01          # reached from 1 in 100 starting draws a 1 in 20 chance of being missed by all of them (299 climbs; `climbs_needed`)
@@ -109,7 +109,7 @@ NEWTON_STEPS = 20             # Newton steps after L-BFGS, to certify a peak
 SADDLE_STEPS = 500            # the same, for a climb allowed to step through points that are not concave (the peak method)
 PEAK_TOLERANCE = 1e-8         # certified when half the Newton decrement (the predicted further rise in log density) is below this
 SAME_PEAK = 0.01              # certified points closer than this (squared distance in the peak's standard deviations) coincide
-ESCALATE_AFTER = 1000         # warm-up scans in slow windows after which chains that still disagree get a ladder
+ESCALATE_AFTER = 1000         # the default of the setting `ladder_after`: warm-up scans in slow windows after which chains that still disagree get a ladder
 DENSE_LIMIT = 200             # full mass matrix up to this many unknowns
 SEARCH_LIMIT = 200            # the default of the setting `search_limit`: no peak search above this many unknowns (the certificate needs the full Hessian)
 CHUNK = 25                    # the most scans per compiled call; the time limit is checked between calls
@@ -117,7 +117,7 @@ PROGRESS_SECONDS = 600.0      # within a warm-up window or a block of draws, pro
 CALL_SECONDS = 10.0           # calls run as many scans as take about this long (from the last call's time per scan), at least one
 FIRST_WINDOW, FIRST_SLOW_WINDOW, LAST_WINDOW = 75, 25, 50
 FIRST_BLOCK, MIN_BLOCK = 100, 100
-MAX_KEPT = 10_000             # draws kept per chain; past this the kept draws are thinned (every second one), so memory is bounded
+MAX_KEPT = 50_000             # the default of the setting `max_kept`: draws kept per chain; past this the kept draws are thinned (every second one), so memory is bounded
 MAX_WINDOW = 3200             # longest slow warm-up window, in scans
 SHAPE_DRAWS_PER_UNKNOWN = 5   # a slow window's draws (all chains) per unknown from which a full shape matrix is taken from the window alone
 CPU_REPLICAS, ACCELERATOR_REPLICAS, MAX_PROCESSES = 4, 64, 64
@@ -158,7 +158,8 @@ def mcmc(problem, key, step: str = "nuts", rungs="decide", reference: str = "aut
          hmc_max_steps: int = 10, random_walk_steps: int = 10, target_acceptance: float | None = None,
          dense_limit: int = DENSE_LIMIT, processes="auto", rhat: float = RHAT_LIMIT, tail_ess: int = TAIL_ESS,
          round_trips: int = ROUND_TRIPS_PER_REPLICA, miss_probability: float = MISS_PROBABILITY, smallest_peak: float = SMALLEST_PEAK,
-         search_share: float = SEARCH_SHARE, search_limit: int = SEARCH_LIMIT, counted=None) -> Posterior:
+         search_share: float = SEARCH_SHARE, search_limit: int = SEARCH_LIMIT, valley: float = VALLEY, minor_peak: float = MINOR_PEAK,
+         warmup_rhat: float = WARMUP_RHAT_LIMIT, ladder_after: int = ESCALATE_AFTER, max_kept: int | str = MAX_KEPT, counted=None) -> Posterior:
     """Sample a posterior problem (contract 2: `log_prior`, `log_likelihood`, `draw_prior`, `size`, `proper`) until the
     convergence tests are met or `max_seconds` (the whole run) is used up.
 
@@ -171,7 +172,15 @@ def mcmc(problem, key, step: str = "nuts", rungs="decide", reference: str = "aut
     tail effective sample sizes), and with a ladder `round_trips` (for each chain). How hard the peak search looks:
     it makes the climbs that leave a peak reached from the share `smallest_peak` of starting draws the chance
     `miss_probability` of being missed by all of them (`climbs_needed`), within the share `search_share` of `max_seconds`,
-    and is not made above `search_limit` unknowns (decision 110)."""
+    and is not made above `search_limit` unknowns (decision 110).
+
+    What counts as separate peaks, and which of them get chains: two certified peaks are separate when the log density dips
+    by more than `valley` on the straight line between them, and a peak with less than the share `minor_peak` of the
+    probability (by the normal approximation at each peak) gets no chains and does not count towards a ladder. When a
+    ladder is added to chains that started without one: warm-up ends once the chains agree to within `warmup_rhat` over a
+    window, and chains that still disagree by more than that after `ladder_after` warm-up scans get a ladder. `max_kept`: the
+    most draws kept for each chain; past it the kept draws are thinned to every second one, which bounds memory and the
+    work done on the draws afterwards; "all" keeps every draw, however many (decision 111)."""
     clock = time.monotonic()
     if step not in STEPS:
         raise MCMCError(f"unknown step rule {step!r}: use one of {', '.join(STEPS)}")
@@ -191,6 +200,10 @@ def mcmc(problem, key, step: str = "nuts", rungs="decide", reference: str = "aut
         raise MCMCError("rhat must be above 1, and tail_ess and round_trips not negative")
     if not 0 < miss_probability < 1 or not 0 < smallest_peak < 1 or not 0 < search_share <= 1 or search_limit < 0:
         raise MCMCError("miss_probability and smallest_peak are between 0 and 1, search_share is above 0 and at most 1, and search_limit is not negative")
+    if not valley > 0 or not 0 <= minor_peak < 1 or not warmup_rhat > 1 or ladder_after < 0:
+        raise MCMCError("valley is positive, minor_peak is at least 0 and below 1, warmup_rhat is above 1, and ladder_after is not negative")
+    if max_kept != "all" and (not isinstance(max_kept, int) or max_kept < MIN_BLOCK):
+        raise MCMCError(f"max_kept is 'all' or a whole number of at least {MIN_BLOCK}")
     proper = getattr(problem, "proper", True)
     if starts == "prior" and not proper:
         raise MCMCError("cannot start from prior draws: the prior is improper; use starts='search' or 'pathfinder'")
@@ -208,7 +221,8 @@ def mcmc(problem, key, step: str = "nuts", rungs="decide", reference: str = "aut
     try:
         return _mcmc(problem, key, step, rungs, reference, starts, precision, max_seconds, initial_rungs, max_rungs, hmc_max_steps,
                      random_walk_steps, target_acceptance, dense_limit, clock, hw, R, _Runner(executor), counted,
-                     _Tests(rhat, tail_ess, round_trips), _SearchEffort(miss_probability, smallest_peak, search_share, search_limit))
+                     _Tests(rhat, tail_ess, round_trips, warmup_rhat), _SearchEffort(miss_probability, smallest_peak, search_share, search_limit, valley, minor_peak),
+                     ladder_after, None if max_kept == "all" else max_kept)
     finally:
         executor.close()
 
@@ -224,12 +238,12 @@ def _plan(hw: dict, replicas, processes) -> tuple[int, int]:
 
 def _mcmc(problem, key, step, rungs, reference, starts, precision, max_seconds, initial_rungs, max_rungs, hmc_max_steps,
           random_walk_steps, target_acceptance, dense_limit, clock, hw, R, runner, counted=None, tests: "_Tests | None" = None,
-          effort: "_SearchEffort | None" = None) -> Posterior:
+          effort: "_SearchEffort | None" = None, ladder_after: int = ESCALATE_AFTER, max_kept: int | None = MAX_KEPT) -> Posterior:
     tests, effort = tests or _Tests(), effort or _SearchEffort()
     log_target = lambda z: problem.log_prior(z) + problem.log_likelihood(z)
     logp_batch = jax.jit(jax.vmap(log_target))
     rule = _UntilConverged(precision, max_seconds, clock, counted, tests)
-    climber = _Climber(problem, log_target, logp_batch, runner)
+    climber = _Climber(problem, log_target, logp_batch, runner, valley=effort.valley, minor_peak=effort.minor_peak)
     key_search, key_starts, key_run, key_escalated = jax.random.split(key, 4)
 
     search, timings = None, {}
@@ -276,7 +290,7 @@ def _mcmc(problem, key, step, rungs, reference, starts, precision, max_seconds, 
         accept = TARGET_ACCEPTANCE[step] if target_acceptance is None else target_acceptance
         return _Sampler(problem.size, step, ref, ell_fn, log_target, accept, hmc_max_steps, random_walk_steps,
                         dense=problem.size <= dense_limit, names=_unknown_names(problem), logp_batch=logp_batch, runner=runner,
-                        climber=climber)
+                        climber=climber, warmup_rhat=tests.warmup_rhat, ladder_after=ladder_after, max_kept=max_kept)
 
     automatic = rungs in ("decide", "auto")
     n_rungs = (initial_rungs if automatic else rungs) if use_ladder else 1
@@ -307,7 +321,7 @@ def _mcmc(problem, key, step, rungs, reference, starts, precision, max_seconds, 
 
 
 def peak(problem, key, n_draws: int = 2000, max_seconds: float = 600.0, processes: int = 1, miss_probability: float = MISS_PROBABILITY,
-         smallest_peak: float = SMALLEST_PEAK, search_limit: int = SEARCH_LIMIT) -> Posterior:
+         smallest_peak: float = SMALLEST_PEAK, search_limit: int = SEARCH_LIMIT, valley: float = VALLEY, minor_peak: float = MINOR_PEAK) -> Posterior:
     """The peaks of the posterior density and the normal approximation at them (Laplace's). No chains are run.
 
     This is the general sampler's own peak search, alone: climbs from starting draws (prior draws; standard normal draws of the
@@ -328,12 +342,14 @@ def peak(problem, key, n_draws: int = 2000, max_seconds: float = 600.0, processe
         raise MCMCError("processes and n_draws are whole numbers of at least 1, and max_seconds is positive")
     if not 0 < miss_probability < 1 or not 0 < smallest_peak < 1 or search_limit < 0:
         raise MCMCError("miss_probability and smallest_peak are between 0 and 1, and search_limit is not negative")
+    if not valley > 0 or not 0 <= minor_peak < 1:
+        raise MCMCError("valley is positive, and minor_peak is at least 0 and below 1")
     log_target = lambda z: problem.log_prior(z) + problem.log_likelihood(z)
     logp_batch = jax.jit(jax.vmap(log_target))
     executor = Workers(usable_cpus()[:processes]) if processes > 1 else Local()
     key_search, key_peak, key_draws = jax.random.split(key, 3)
     try:
-        search = _Climber(problem, log_target, logp_batch, _Runner(executor), through_saddles=True).search(
+        search = _Climber(problem, log_target, logp_batch, _Runner(executor), through_saddles=True, valley=valley, minor_peak=minor_peak).search(
             key_search, time.time() + max_seconds, climbs_needed(miss_probability, smallest_peak), miss_probability, search_limit)
     finally:
         executor.close()
@@ -612,6 +628,7 @@ class _Search:
     stopped: str                  # why the search stopped
     skipped: str | None = None    # why there was no search, if there was none
     miss_probability: float = MISS_PROBABILITY   # the chance of missing a peak that the detection limit is stated for
+    minor_peak: float = MINOR_PEAK               # a peak with less than this share of the probability does not matter
 
     @property
     def n_peaks(self) -> int:
@@ -629,10 +646,10 @@ class _Search:
 
     @property
     def matter(self) -> np.ndarray:
-        """The peaks with at least `MINOR_PEAK` of the probability by `shares`, the largest share first."""
+        """The peaks with at least the share `minor_peak` of the probability by `shares`, the largest share first."""
         shares = self.shares
         order = np.argsort(-shares, kind="stable")
-        return order[shares[order] >= MINOR_PEAK]
+        return order[shares[order] >= self.minor_peak]
 
     @property
     def detection_limit(self) -> float | None:
@@ -658,7 +675,7 @@ def _search_statement(search: "_Search | None", starts: str, proper: bool) -> st
              else "no climb ended at a certified peak")
     minor = search.n_peaks - len(search.matter)
     if minor:
-        found += f", {minor} of them with less than 1 in {1.0 / MINOR_PEAK:,.0f} of the probability by the normal approximation at each peak"
+        found += f", {minor} of them with less than 1 in {1.0 / search.minor_peak:,.0f} of the probability by the normal approximation at each peak"
     return (f"searched {search.n_starts:,} starts ({found}): a peak reached from fewer than 1 in "
             f"{1.0 / search.detection_limit:,.0f} {draws} could have been missed (one reached from that share is missed with probability {search.miss_probability:g})")
 
@@ -672,19 +689,24 @@ def climbs_needed(miss_probability: float, smallest_peak: float) -> int:
 
 @dataclass(frozen=True)
 class _Tests:
-    """How strict the convergence tests are (the settings `rhat`, `tail_ess` and `round_trips` of `mcmc`)."""
+    """How strict the convergence tests are (the settings `rhat`, `tail_ess` and `round_trips` of `mcmc`), and how closely
+    the chains must agree over a warm-up window for warm-up to end (`warmup_rhat`)."""
     rhat: float = RHAT_LIMIT
     tail_ess: int = TAIL_ESS
     round_trips: int = ROUND_TRIPS_PER_REPLICA
+    warmup_rhat: float = WARMUP_RHAT_LIMIT
 
 
 @dataclass(frozen=True)
 class _SearchEffort:
-    """How hard the peak search looks (the settings `miss_probability`, `smallest_peak`, `search_share` and `search_limit`)."""
+    """How hard the peak search looks (the settings `miss_probability`, `smallest_peak`, `search_share` and `search_limit`),
+    and what it takes for separate peaks and for peaks that matter (`valley`, `minor_peak`)."""
     miss_probability: float = MISS_PROBABILITY
     smallest_peak: float = SMALLEST_PEAK
     share: float = SEARCH_SHARE
     limit: int = SEARCH_LIMIT
+    valley: float = VALLEY
+    minor_peak: float = MINOR_PEAK
 
     @property
     def climbs(self) -> int:
@@ -694,8 +716,9 @@ class _SearchEffort:
 class _Climber:
     """Climbs to peaks (`_climb_one`) through the runner, and groups the certified ones."""
 
-    def __init__(self, problem, log_target, logp_batch, runner, through_saddles: bool = False):
+    def __init__(self, problem, log_target, logp_batch, runner, through_saddles: bool = False, valley: float = VALLEY, minor_peak: float = MINOR_PEAK):
         self.problem, self.log_target, self.logp_batch, self.runner, self.through_saddles = problem, log_target, logp_batch, runner, through_saddles
+        self.valley, self.minor_peak = valley, minor_peak
         self.d, self.proper = problem.size, getattr(problem, "proper", True)
         self._draw = jax.jit(jax.vmap(problem.draw_prior)) if self.proper else None
         self._seconds = None   # the last calls' time per climb
@@ -735,8 +758,8 @@ class _Climber:
         began = time.monotonic()
         if self.d > limit:
             return _Search(0, 0, 0, np.zeros((0, self.d)), np.zeros(0), np.zeros((0, self.d, self.d)), 0.0, "skipped",
-                           f"{self.d} unknowns, more than {limit}; certifying a peak needs the full Hessian", miss_probability)
-        peaks, n_starts, n_finite, n_certified = _Peaks(self.logp_batch), 0, 0, 0
+                           f"{self.d} unknowns, more than {limit}; certifying a peak needs the full Hessian", miss_probability, self.minor_peak)
+        peaks, n_starts, n_finite, n_certified = _Peaks(self.logp_batch, self.valley), 0, 0, 0
         n, most = len(self.runner), 64 * SEARCH_BATCH * len(self.runner)   # climbs in a round
         while True:
             key, k = jax.random.split(key)
@@ -754,13 +777,13 @@ class _Climber:
             n = min(2 * n, most)
         order = np.argsort(-np.asarray(peaks.values), kind="stable")
         return _Search(n_starts, n_finite, n_certified, np.asarray(peaks.points).reshape(-1, self.d)[order], np.asarray(peaks.values)[order],
-                       np.asarray(peaks.covs).reshape(-1, self.d, self.d)[order], time.monotonic() - began, stopped, None, miss_probability)
+                       np.asarray(peaks.covs).reshape(-1, self.d, self.d)[order], time.monotonic() - began, stopped, None, miss_probability, self.minor_peak)
 
     def count_peaks(self, points: np.ndarray, deadline: float) -> int:
         """How many separate certified peaks the climbs from these points reach."""
         _, x, value, certified, cov = self._climb(points, deadline)
         self.runner.unload("climb")
-        return _Peaks(self.logp_batch).add(x[certified], value[certified], cov[certified])[1] if certified.any() else 0
+        return _Peaks(self.logp_batch, self.valley).add(x[certified], value[certified], cov[certified])[1] if certified.any() else 0
 
 
 def _starts_at_peaks(search: _Search, key, n: int, logp_batch):
@@ -871,7 +894,7 @@ def _convergence(draws: np.ndarray, trips: int, n_rungs: int, precision: float, 
 class _Counted:
     """Which of the kept draws count, for a stopping rule that is asked after every block. The kept draws grow block by block,
     so only the new ones are put to `test` (a function of an array of draws, one a row); if the earlier ones are not as they
-    were (kept draws are thinned past MAX_KEPT, and begin again when a ladder is added), every draw is."""
+    were (kept draws are thinned past `max_kept`, and begin again when a ladder is added), every draw is."""
 
     def __init__(self, test):
         self.test, self.draws, self.counted = test, None, None
@@ -892,7 +915,7 @@ class _UntilConverged:
     deadline for the whole run."""
 
     def __init__(self, precision: float, max_seconds: float, clock: float, counted=None, tests: "_Tests | None" = None):
-        self.precision, self.max_seconds, self.deadline, self.tests = precision, max_seconds, clock + max_seconds, tests
+        self.precision, self.max_seconds, self.deadline, self.tests = precision, max_seconds, clock + max_seconds, tests or _Tests()
         self.counted = None if counted is None else _Counted(counted)
 
     def out_of_time(self) -> bool:
@@ -910,7 +933,7 @@ class _UntilConverged:
         if last["window"] == "last":
             return None
         slow = sum(h["window"] == "slow" for h in history)
-        settled = slow >= 2 and last["rhat"] < WARMUP_RHAT_LIMIT and not last.get("rungs_changed", False)
+        settled = slow >= 2 and last["rhat"] < self.tests.warmup_rhat and not last.get("rungs_changed", False)
         return (LAST_WINDOW, "last") if settled else (min(2 * last["planned"], MAX_WINDOW), "slow")
 
     def first_block(self) -> int:
@@ -990,7 +1013,7 @@ def _join_replicas(parts):
 
 class _Record:
     """What is kept from the scans: the posterior rung's draws and (with a ladder) every rung's log-likelihood ratio, thinned
-    to at most `MAX_KEPT` per chain; and totals over every scan for the swap acceptance and the divergences."""
+    to at most `limit` per chain (the setting `max_kept`; None for no limit); and totals over every scan for the swap acceptance and the divergences."""
 
     def __init__(self, ladder: bool, divergences: bool, limit: int | None = MAX_KEPT):
         self.ladder, self.count_divergences, self.limit = ladder, divergences, limit
@@ -1039,7 +1062,8 @@ class _Escalation:
 
 class _Sampler:
     def __init__(self, size, step, reference, ell_fn, log_target, target_acceptance, hmc_max_steps, random_walk_steps,
-                 dense: bool = False, names=None, logp_batch=None, runner: _Runner | None = None, climber: _Climber | None = None):
+                 dense: bool = False, names=None, logp_batch=None, runner: _Runner | None = None, climber: _Climber | None = None,
+                 warmup_rhat: float = WARMUP_RHAT_LIMIT, ladder_after: int = ESCALATE_AFTER, max_kept: int | None = MAX_KEPT):
         self.size, self.step, self.reference, self.ell_fn, self.log_target = size, step, reference, ell_fn, log_target
         self.da_init, self.da_update, self.da_final = dual_averaging_adaptation(target_acceptance)
         self.hmc_max_steps, self.random_walk_steps, self.dense = hmc_max_steps, random_walk_steps, dense
@@ -1048,6 +1072,7 @@ class _Sampler:
         self._chunk_fns, self._out_keys, self._scan_seconds = {}, {}, {}   # _scan_seconds: program -> the last call's time per scan
         self._reported = time.monotonic()   # when progress within a window or block was last logged
         self.runner, self.climber = runner if runner is not None else _Runner(Local()), climber
+        self.warmup_rhat, self.ladder_after, self.max_kept = warmup_rhat, ladder_after, max_kept
 
     # one chain, one scan ---------------------------------------------------------------------------------------------
     def _tempered(self, beta, single: bool):
@@ -1256,7 +1281,7 @@ class _Sampler:
         # sampling: blocks until the convergence tests are met or time runs out
         cost["seconds"], began = time.monotonic() - began, time.monotonic()
         carry = carry_for(z, step_size, inv_mass, betas, track)
-        record = _Record(len(betas) > 1, self.step != "random_walk", None if isinstance(rule, _FixedLength) else MAX_KEPT)
+        record = _Record(len(betas) > 1, self.step != "random_walk", None if isinstance(rule, _FixedLength) else self.max_kept)
         n_scans = rule.first_block()
         while True:
             carry, new, out_of_time = run_scans(carry, n_scans, False, False)
@@ -1347,7 +1372,7 @@ class _Sampler:
         warm-up limit) and a valley lies between their window means: then the number of certified peaks reached by climbing
         from the chains' positions. None when not checked. Climbing first, rather than testing the means directly, keeps a
         single curved peak (where the straight line between two of its points can dip) from counting as several."""
-        if rhat < WARMUP_RHAT_LIMIT or self.climber is None or _group_peaks(draws.mean(axis=1), self.logp_batch)[1] < 2:
+        if rhat < self.warmup_rhat or self.climber is None or _group_peaks(draws.mean(axis=1), self.logp_batch, self.climber.valley)[1] < 2:
             return None
         return self.climber.count_peaks(positions, deadline)
 
@@ -1356,7 +1381,7 @@ class _Sampler:
         if (history[-1].get("peaks") or 0) >= 2:
             return f"the chains settled in {history[-1]['peaks']} separate peaks during warm-up"
         slow = sum(h["scans"] for h in history if h["window"] == "slow")
-        if slow >= ESCALATE_AFTER and history[-1]["rhat"] > WARMUP_RHAT_LIMIT:
+        if slow >= self.ladder_after and history[-1]["rhat"] > self.warmup_rhat:
             return f"the chains still disagreed after {slow} warm-up scans (R-hat {history[-1]['rhat']:.2f})"
         return None
 

@@ -36,9 +36,9 @@ def _logp_batch(target):
     return jax.jit(jax.vmap(lambda z: target.log_prior(z) + target.log_likelihood(z)))
 
 
-def _climber(target) -> _Climber:
+def _climber(target, **settings) -> _Climber:
     log_target = lambda z: target.log_prior(z) + target.log_likelihood(z)
-    return _Climber(target, log_target, jax.jit(jax.vmap(log_target)), _Runner(Local()))
+    return _Climber(target, log_target, jax.jit(jax.vmap(log_target)), _Runner(Local()), **settings)
 
 
 def _banana_log_density(z, b=0.1):
@@ -322,6 +322,53 @@ def test_the_climbs_needed_follow_from_what_may_be_missed():
         assert (1 - share) ** n <= chance < (1 - share) ** (n - 1)
 
 
+def test_what_counts_as_separate_peaks_is_a_setting():
+    """Two narrow peaks with a deep valley between them: two peaks at the default depth (a dip of 2 in log density), one
+    when a dip only counts from a depth the valley does not reach; and a search carries the share below which a peak does
+    not matter."""
+    two = TwoPeaks()
+    assert _climber(two).search(jax.random.key(0), float("inf"), 64).n_peaks == 2
+    joined = _climber(two, valley=1e6, minor_peak=0.25).search(jax.random.key(0), float("inf"), 64)
+    assert joined.n_peaks == 1 and joined.n_certified == 64 and joined.minor_peak == 0.25
+    points = np.array([[-3.0], [3.0]])
+    assert _climber(two).count_peaks(points, float("inf")) == 2 and _climber(two, valley=1e6).count_peaks(points, float("inf")) == 1
+    with pytest.raises(MCMCError, match="valley is positive"):
+        mcmc(_normal_target(), jax.random.key(0), valley=0.0)
+
+
+def test_when_warm_up_ends_and_when_a_ladder_is_added_are_settings():
+    """After two slow windows in which the chains' R-hat was 1.03: warm-up ends at the default (agreement within 1.05), and
+    goes on to a window twice as long when agreement within 1.02 is asked for. Chains at R-hat 1.2 after 200 slow warm-up
+    scans get a ladder when it is to be added after 100 such scans, and not at the default (1,000)."""
+    history = [{"window": "first", "planned": 75, "scans": 75, "rhat": 1.5}, {"window": "slow", "planned": 25, "scans": 25, "rhat": 1.2},
+               {"window": "slow", "planned": 50, "scans": 50, "rhat": 1.03}]
+    assert _UntilConverged(0.05, 60.0, 0.0).next_window(history) == (50, "last")
+    assert _UntilConverged(0.05, 60.0, 0.0, tests=_Tests(warmup_rhat=1.02)).next_window(history) == (100, "slow")
+    disagreeing = [{"window": "slow", "scans": 200, "rhat": 1.2}]
+    sampler = lambda **settings: _Sampler(1, "nuts", None, None, lambda z: -0.5 * jnp.sum(z**2), 0.8, 10, 10, **settings)
+    assert sampler()._needs_ladder(disagreeing) is None
+    assert sampler(ladder_after=100)._needs_ladder(disagreeing) == "the chains still disagreed after 200 warm-up scans (R-hat 1.20)"
+    assert sampler(ladder_after=100, warmup_rhat=1.3)._needs_ladder(disagreeing) is None      # at 1.2 they agree closely enough
+    with pytest.raises(MCMCError, match="warmup_rhat is above 1"):
+        mcmc(_normal_target(), jax.random.key(0), warmup_rhat=1.0)
+
+
+def test_the_most_draws_kept_for_each_chain_is_a_setting():
+    """Random-walk chains of one step a draw, whose draws are strongly correlated, need more than 100 draws each to pass the
+    tests: with at most 100 kept for each chain the kept draws are thinned, and with the default (50,000), or with no limit
+    ("all"), the same run keeps every draw."""
+    run = lambda **settings: mcmc(_normal_target(), jax.random.key(0), step="random_walk", random_walk_steps=1, replicas=4, processes=1, precision=0.1,
+                                  tail_ess=100, rhat=1.05, max_seconds=300.0, **PLAIN_CHAINS, **settings).diagnostics
+    few, every = run(max_kept=100), run()
+    assert few["converged"] and few["thinned_by"] > 1 and few["draws_kept_per_chain"] <= 100 < few["draws_per_chain"]
+    assert every["converged"] and every["thinned_by"] == 1 and every["draws_kept_per_chain"] == every["draws_per_chain"] > 100
+    unlimited = run(max_kept="all")
+    assert {k: unlimited[k] for k in ("thinned_by", "draws_per_chain", "max_rhat", "min_ess")} == {k: every[k] for k in ("thinned_by", "draws_per_chain", "max_rhat", "min_ess")}
+    for refused in (10, "none"):
+        with pytest.raises(MCMCError, match="max_kept is 'all' or a whole number of at least 100"):
+            mcmc(_normal_target(), jax.random.key(0), max_kept=refused)
+
+
 def test_search_stops_at_its_time_limit(caplog):
     caplog.set_level("INFO", logger="mutatis")
     search = _climber(_normal_target(d=5)).search(jax.random.key(0), 0.0, 64)   # deadline already passed: one call, of one climb
@@ -351,6 +398,10 @@ def test_peaks_that_matter_get_the_chains_and_the_main_peak_gives_the_shape():
     np.testing.assert_allclose(search.shares, mass / mass.sum(), rtol=1e-12)
     assert list(search.matter) == [0, 1] and search.shares[2] < 1e-9
     assert "3 peaks found, 1 of them with less than 1 in 10,000 of the probability" in _search_statement(search, "search", True)
+    # which peaks matter is the setting `minor_peak`: every peak at 0, only the largest at one half
+    assert list(_Search(48, 48, 48, points, values, covs, 1.0, "stopped", minor_peak=0.0).matter) == [0, 1, 2]
+    half = _Search(48, 48, 48, points, values, covs, 1.0, "stopped", minor_peak=0.5)
+    assert list(half.matter) == [0] and "3 peaks found, 2 of them with less than 1 in 2 of the probability" in _search_statement(half, "search", True)
     start, shape, (centre, together) = _starts_at_peaks(search, jax.random.key(0), 400, lambda z: jnp.zeros(len(z)))
     start = np.asarray(start)
     np.testing.assert_array_equal(shape, covs[0])

@@ -1609,3 +1609,29 @@ draws themselves come from chains that passed the convergence tests.
 
 Not made settings (the other fixed numbers of the sampler: what counts as a peak, the warm-up schedule and the
 decision to add a ladder, and housekeeping such as batch sizes): still to be discussed.
+
+**111. Five more of the sampler's fixed numbers are settings (2026-12-13; decided by Peter).** Follows decision 110,
+which left the rest of the fixed numbers to be discussed. Now settings of `mcmc`, each with the value it had as its
+default and an option on the command line: `valley` (2: two certified peaks are separate when the log density dips by
+more than this on the straight line between them), `minor_peak` (1 in 10,000: a peak with a smaller share of the
+probability, by the normal approximation at each peak, gets no chains and does not count towards a ladder),
+`warmup_rhat` (1.05: warm-up ends once the chains agree this closely over a window), `ladder_after` (1,000: chains that
+still disagree by more than `warmup_rhat` after this many warm-up scans get a ladder). The peak method takes the first
+two. A fifth, `max_kept`, is the most draws kept for each chain, past which the kept draws are thinned to every second
+one; its default goes from 10,000 to 50,000, and "all" keeps every draw. Why these: the first two decide how many peaks are reported and which get chains, the next two decide when a
+ladder appears, and the last bounds memory and the work done on the draws afterwards (the reported quantities are
+computed for every kept draw). What thinning costs, in the test that covers it (random-walk chains of one step a draw
+on a normal target, 4 chains of 1,518 draws): thinned to 95 draws a chain, the smallest effective sample size is 193,
+against 208 with every draw kept. Why 50,000 and not 10,000: the limit is a guard for runs that go badly, not
+something a run should meet, and at 10,000 the draws themselves are small (8 chains of 10,000 draws of 59 unknowns
+are about 38 MB; at 50,000, about 190 MB). What the reported quantities cost for each kept draw was not measured. No
+stored run has been thinned: the largest has 8,832 draws over all its chains.
+
+Left fixed: the lengths and tolerances of a climb (200 quick steps, 20 exact ones, 500 for the peak method, a predicted
+further rise below 1e-8, certified points closer than 0.01 coincide); the warm-up schedule, which is Stan's (windows of
+75, then 25 doubling up to 3,200, then 50); the number of chains and processes chosen for the machine when those are
+"auto"; Pathfinder's 4 runs of 200 draws; and housekeeping (block and batch sizes, how often progress is logged).
+Alternative: every fixed number a setting; not taken, because nothing yet shows a need to change those, and each
+setting becomes part of every run's key. The 17 stored runs of the two methods were renamed again, their records given
+the new settings at their defaults. Those are the values the runs were made with, except `max_kept`: the 14 sampler
+runs were made with 10,000 and are recorded with 50,000, which gives the same draws because none was thinned.

@@ -202,8 +202,9 @@ def test_a_run_s_settings_are_its_method_s_and_do_not_change_unnoticed():
         "route": "read_off", "start": "data", "method": "mcmc", "step": "nuts", "rungs": "decide", "reference": "auto", "replicas": "auto", "starts": "search",
         "precision": 0.05, "max_seconds": 60.0, "initial_rungs": 8, "max_rungs": 64, "hmc_max_steps": 10, "random_walk_steps": 10, "target_acceptance": None,
         "dense_limit": 200, "processes": "auto", "rhat": 1.01, "tail_ess": 400, "round_trips": 2, "miss_probability": 0.05, "smallest_peak": 0.01,
-        "search_share": 0.1, "search_limit": 200, "report": ["y[a]"]}
-    assert settings("peak") == {"n_draws": 2000, "max_seconds": 600.0, "processes": 1, "miss_probability": 0.05, "smallest_peak": 0.01, "search_limit": 200}
+        "search_share": 0.1, "search_limit": 200, "valley": 2.0, "minor_peak": 1e-4, "warmup_rhat": 1.05, "ladder_after": 1000, "max_kept": 50000,
+        "report": ["y[a]"]}
+    assert settings("peak") == {"n_draws": 2000, "max_seconds": 600.0, "processes": 1, "miss_probability": 0.05, "smallest_peak": 0.01, "search_limit": 200, "valley": 2.0, "minor_peak": 1e-4}
     assert settings("exact_regression") == {"n_draws": 4000, "report": (), "max_tries": 10_000}
     assert HOOKS == ("counted",) and not set(HOOKS) & set(settings("mcmc"))
 
