@@ -480,8 +480,9 @@ def write(run_dir: Path) -> Path:
             for r in sorted(choosers, key=lambda r: (targets.index(r["target"]), r["seed"])) for d in [r.get("diagnostics", {})])
         parts.append("<h2>What the default chose</h2><p>Per run: how many climbs from prior draws the peak search made "
                      "and how many separate peaks they reached (only end points certified as peaks count); its detection limit (a "
-                     "peak reached from fewer than this share of prior draws could have been missed: with N starts, ln 20 / N, "
-                     "the share found with 95% probability); whether a ladder was used and why (several peaks found by the search, "
+                     "peak reached from fewer than this share of prior draws could have been missed: with N starts, the share p at "
+                     "which all N miss the peak with probability 1 in 20, (1 - p)^N = 0.05; runs recorded before decision 110 state "
+                     "ln 20 / N, which is close to it); whether a ladder was used and why (several peaks found by the search, "
                      "or chains that settled in separate peaks or kept disagreeing during warm-up); and how long warm-up and "
                      "sampling ran, both set by the convergence tests.</p><div class='card'><table><tr><th class='l'>Target</th>"
                      "<th>Seed</th><th>Starts</th><th>Peaks</th><th>Could miss a peak reached from fewer than</th><th class='l'>Ladder</th><th>Rungs</th><th>Chains</th><th>Mass matrix</th>"

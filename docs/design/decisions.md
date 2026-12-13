@@ -1541,3 +1541,71 @@ code (the R-hat limit, the tail effective sample size, the number of climbs of t
 time) become settings too, and whether `processes`, which changes how the work is spread and not what is estimated,
 should be part of a run's key. Alternative: an option for each of the 14 settings (a long help text for settings few
 will touch).
+
+**108. A run's parameters are summarised from its draws themselves (2026-12-12; decided by Peter).** The summary of each
+parameter (mean, spread, 5%, 50% and 95% points) was computed from 4,000 draws picked at random, with replacement, from
+the run's draws. That was for SMC, whose draws carried unequal weights; every sampler left gives equal weights
+(decision 104), so the picking only added noise: a run with 8,832 draws was summarised from a random 4,000 of them, one
+with 1,070 from each of its draws about four times over, and the parameters rested on other draws than the reported
+quantities, which already used every draw once. Now both use the draws as they are when the weights are equal
+(`_equal_weight_draws`), and pick by weight only when they are not (a posterior read from an older store). Runs already
+stored keep the summaries they have; a new run's parameter numbers differ from what the old code would have given, by
+its picking error.
+
+**109. How the work is spread over the machine is not part of a run's key (2026-12-13; decided by Peter).** Changes
+decision 22 as decision 102 did for the time limit. The setting `processes` (how many worker processes the chains are
+spread over) is recorded with a run and left out of its key (`SPREAD` in `mutatis/versions/run.py`), so a stored run
+answers a request that differs only in that. Why: it says how the work is done, not what is estimated, and with it in
+the key a model estimated with 4 processes was estimated again when asked for with 8, hours of work for the same
+posterior. Checked first (2026-12-12; the forward-looking toy at the defaults, with plain chains and with a ladder,
+and a normal target; 1, 2 and 4 processes, the same seed and settings): the draws are not the same for different
+numbers of processes (other draws, and in most cases another number of them), every run converged, and the posterior
+means are close (1.534, 1.495 and 1.535 for one unknown at the defaults; their Monte Carlo errors were not worked out). So a run that answers for another is a different sample of the same
+posterior, as a run given more time is. The key did not pin the draws down before either: the default is recorded as
+"auto", which is as many processes as the machine has CPUs, and the default number of chains is one for each CPU. Why
+the number of processes changes the random draws was not looked into. The 17 stored runs with this setting were renamed
+to their new keys (none coincided); nothing was estimated again. Not changed: `replicas`, the number of chains, stays
+in the key, although its default also depends on the machine.
+
+**110. How strict the convergence tests are and how hard the peak search looks are settings; the search's length is a
+statement of what it may miss (2026-12-13; decided by Peter).** Changes decisions 81 and 90. Seven numbers that were
+fixed in the sampler's code are now settings of `mcmc`, each with the value it had as its default except where said:
+`rhat` (1.01), `tail_ess` (400) and `round_trips` (2, for each chain, with a ladder) for the convergence tests;
+`miss_probability`, `smallest_peak`, `search_share` (0.1 of the time limit, as before) and `search_limit` (no search
+above 200 unknowns, as before) for the peak search. The peak method takes the three of them that apply to it. All have
+options on the command line.
+
+The search's length. Before (decision 81): at least 16 climbs from starts with a finite density, more for as long as
+the search had used less than 1% of the time limit, up to about 30,000. So how hard it looked followed from what a
+climb cost and how long the run was allowed, and the caller could not say what they wanted. Now the caller states what
+may be missed: a peak reached from the share `smallest_peak` of starting draws (prior draws, or standard normal draws
+under an improper prior) is to have at most the chance `miss_probability` of being missed by every climb. Each climb
+starts from its own draw, so N climbs all miss such a peak with probability (1 - smallest_peak)^N, and the search makes
+the smallest N that brings this to `miss_probability` or below (`climbs_needed`). The defaults are 1 in 100 and 1 in 20:
+299 climbs. It goes on past that only while a round still finds a new peak, and stops sooner only at its share of the
+time limit, when it states the smaller guarantee it reached. The statement in every result is now exact,
+1 - miss_probability^(1/N), where it was the approximation ln 20 / N.
+
+Two things the statement is not. It is about how many starting draws lead to a peak, not about how much of the
+posterior the peak holds: a peak with most of the probability that few starting draws lead to can still be missed, and
+no number of climbs from prior draws rules that out. And all starting draws count, also those where the density is not
+finite (the earlier minimum counted only the others): they lead to no peak, so the statement holds as it stands.
+
+What changes in use. A cheap model's search used to make thousands of climbs in its 1% of an hour and now makes 299;
+a costly model's used to make 16 and now makes 299, unless a tenth of the time limit ends it first. The peak method
+made 16 climbs and now makes 299 in each separately estimated part. Measured on the demonstration with 101 such parts
+(the peak method, 200 draws, one process, through the new command-line options): 355 s with 16 climbs in each part
+(`--smallest-peak 0.171`), which gave the stored run's peaks exactly, and 751 s with 299; the peaks of the two agree
+to within 2.3 parts in a million for all 228 parameters that have one, and the longer search found in one part a
+second peak that the shorter did not, with less than 1 in 10,000 of the probability by the normal approximation.
+
+Stored runs. The new settings are part of a run's key, so the 17 stored runs of these two methods were renamed, each
+record given the new settings at their defaults and a note. For the convergence settings that is what the runs were
+judged by. For the search it is not what they did: 12 of the 17 made 16 climbs, two 24, and one each 156, 191 and 407,
+so all but the last vouch for less than a run made now at the defaults would. Each run's own statement of what its
+search could have missed is unchanged and says so. Alternative: record each run under the share its search did reach,
+so that a request at the defaults estimates the model again; not taken, because those are hours of work each and the
+draws themselves come from chains that passed the convergence tests.
+
+Not made settings (the other fixed numbers of the sampler: what counts as a peak, the warm-up schedule and the
+decision to add a ladder, and housekeeping such as batch sizes): still to be discussed.

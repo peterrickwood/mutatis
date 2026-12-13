@@ -17,10 +17,10 @@ import scipy.stats as ss
 
 from mutatis.infer.estimate import choose_method, estimate
 from mutatis.infer.evidence import evidence
-from mutatis.infer.mcmc import (CALL_SECONDS, CHUNK, MAX_WINDOW, SEARCH_STARTS, SHAPE_DRAWS_PER_UNKNOWN, MCMCError, NotConvergedWarning, Reference,
+from mutatis.infer.mcmc import (CALL_SECONDS, CHUNK, MAX_WINDOW, SHAPE_DRAWS_PER_UNKNOWN, MCMCError, NotConvergedWarning, Reference,
                                 _call_sizes, _Climber, _climb_one, _convergence, _Counted, _FixedLength, _group_peaks, _plan, _Record, _respace,
                                 _Runner, _Sampler, _Search, _search_statement, _starts_at_peaks, _UntilConverged, _window_shape, _windows,
-                                hardware, mcmc, split_rhat)
+                                _Tests, climbs_needed, hardware, mcmc, split_rhat)
 from mutatis.numerics.parallel import Local, compile_program
 from mutatis.infer.problem import build_problem
 from tests.infer.targets import PLAIN_CHAINS, NormalMean, TwoPeaks
@@ -119,6 +119,25 @@ def test_convergence_is_judged_on_the_counted_draws():
     counted[:3] = True
     few = _convergence(draws, 0, 1, 0.05, counted=counted.reshape(4, 2000))
     assert not few["converged"] and few["findings"] == ["only 3 of the 8000 draws are counted"] and few["counted"] == 3
+
+
+def test_how_strict_the_convergence_tests_are_is_a_setting():
+    """Independent draws: 4 chains of 300 have R-hat about 1.00 and some 1,200 effective draws. They pass the default tests,
+    and fail each test that is set stricter than they can meet, with a finding that names the limit asked for."""
+    draws = np.random.default_rng(0).normal(size=(4, 300, 2))
+    plain = _convergence(draws, 0, 1, 0.05)
+    assert plain["converged"] and plain == _convergence(draws, 0, 1, 0.05, tests=_Tests(1.01, 400, 2))
+    strict = _convergence(draws, 0, 1, 0.05, tests=_Tests(rhat=1.0001))
+    assert not strict["converged"] and "want below 1.0001" in strict["findings"][0]
+    tails = _convergence(draws, 0, 1, 0.05, tests=_Tests(tail_ess=5000))
+    assert not tails["converged"] and "want at least 5000" in tails["findings"][0]
+    assert _convergence(draws, 0, 1, 0.05, tests=_Tests(rhat=1.5, tail_ess=0))["converged"]
+    laddered = lambda trips, wanted: _convergence(draws, trips, 3, 0.05, tests=_Tests(round_trips=wanted))
+    assert laddered(8, 2)["converged"] and not laddered(8, 3)["converged"] and "want at least 12" in laddered(8, 3)["findings"][0]
+    with pytest.raises(MCMCError, match="rhat must be above 1"):
+        mcmc(_normal_target(), jax.random.key(0), rhat=1.0)
+    with pytest.raises(MCMCError, match="miss_probability and smallest_peak are between 0 and 1"):
+        mcmc(_normal_target(), jax.random.key(0), smallest_peak=0.0)
 
 
 def test_each_draw_is_asked_once_whether_it_counts():
@@ -279,34 +298,44 @@ def test_ridge_points_of_a_curved_peak_are_not_peaks():
 
 def test_search_stops_once_enough_starts_find_nothing_new_and_states_its_detection_limit():
     one = _normal_target(d=5)
-    search = _climber(one).search(jax.random.key(0), float("inf"), target=64)
-    assert search.n_peaks == 1 and search.n_certified == search.n_starts and 64 <= search.n_starts < 64 + 2 * 64
-    assert search.detection_limit == pytest.approx(np.log(20) / search.n_starts)
-    # the limit's meaning: a peak reached from that share of starting draws is missed by every start with probability
-    # (1 - p)^N, at most exp(-p N) = 5% (the two agree as N grows)
+    search = _climber(one).search(jax.random.key(0), float("inf"), 64)
+    assert search.n_peaks == 1 and search.n_certified == search.n_starts == 64      # exactly the climbs asked for: the last round is cut to fit
+    # the limit's meaning: a peak reached from that share of starting draws is missed by every start with probability (1 - p)^N = 5%
     p, N = search.detection_limit, search.n_starts
-    assert np.exp(-p * N) == pytest.approx(0.05) and (1 - p) ** N <= 0.05
-    assert _search_statement(search, "search", True) == (f"searched {search.n_starts:,} starts (1 peak found): a peak reached from "
-                                                         f"fewer than 1 in {search.n_starts / np.log(20):,.0f} prior draws could have been missed")
+    assert (1 - p) ** N == pytest.approx(0.05) and p == pytest.approx(1 - 0.05 ** (1 / 64))
+    assert _search_statement(search, "search", True) == ("searched 64 starts (1 peak found): a peak reached from fewer than 1 in 22 prior draws could have been "
+                                                         "missed (one reached from that share is missed with probability 0.05)")
     assert _search_statement(None, "prior", True).startswith("no peak search (starts='prior')")
+    stricter = _climber(one).search(jax.random.key(0), float("inf"), 64, miss_probability=0.01)   # the same climbs vouch for less at a smaller chance of missing
+    assert stricter.n_starts == 64 and stricter.detection_limit == pytest.approx(1 - 0.01 ** (1 / 64)) and stricter.detection_limit > p
+    assert _climber(one).search(jax.random.key(0), float("inf"), 64, limit=4).skipped.startswith("5 unknowns, more than 4")
     two = TwoPeaks()
-    assert _climber(two).search(jax.random.key(0), float("inf"), target=64).n_peaks == 2
+    assert _climber(two).search(jax.random.key(0), float("inf"), 64).n_peaks == 2
+
+
+def test_the_climbs_needed_follow_from_what_may_be_missed():
+    """The smallest N with (1 - share)^N <= chance: 299 for a 1 in 20 chance of missing a peak reached from 1 in 100 draws."""
+    assert [climbs_needed(0.05, share) for share in (0.5, 0.1, 0.05, 0.01, 0.001, 1e-4)] == [5, 29, 59, 299, 2995, 29956]
+    assert climbs_needed(0.01, 0.01) == 459 and climbs_needed(0.5, 0.01) == 69
+    for chance, share in ((0.05, 0.01), (0.01, 0.2), (0.3, 0.003)):
+        n = climbs_needed(chance, share)
+        assert (1 - share) ** n <= chance < (1 - share) ** (n - 1)
 
 
 def test_search_stops_at_its_time_limit(caplog):
     caplog.set_level("INFO", logger="mutatis")
-    search = _climber(_normal_target(d=5)).search(jax.random.key(0), 0.0)   # deadline already passed: one call, of one climb
+    search = _climber(_normal_target(d=5)).search(jax.random.key(0), 0.0, 64)   # deadline already passed: one call, of one climb
     assert search.n_starts == 1 and "time limit" in search.stopped
     assert [r.getMessage().split(",")[0] for r in caplog.records] == ["peak search: 1 starts made (peaks found: 1)"]   # each round of climbs is reported as it ends
 
 
-def test_a_search_past_its_free_time_makes_only_the_starts_it_must():
-    """Once the search has used its free share of the time limit (here: none), it stops as soon as 16 climbs have been made
-    from starts where the density is finite. Half of this target's prior draws have none."""
-    plain = _climber(_normal_target(d=5)).search(jax.random.key(0), float("inf"), free_until=0.0)
-    assert plain.n_starts == plain.n_finite == SEARCH_STARTS and plain.n_peaks == 1 and "free share" in plain.stopped
-    half = _climber(_Truncated()).search(jax.random.key(0), float("inf"), free_until=0.0)
-    assert half.n_finite >= SEARCH_STARTS and half.n_starts > half.n_finite and half.n_certified == half.n_finite and half.n_peaks == 1
+def test_a_search_makes_the_climbs_asked_for_whatever_they_find():
+    """The climbs asked for are starting draws, wherever they land: half of this target's prior draws have no finite density,
+    and count all the same (the statement the search makes is about starting draws)."""
+    plain = _climber(_normal_target(d=5)).search(jax.random.key(0), float("inf"), 29)
+    assert plain.n_starts == plain.n_finite == 29 and plain.n_peaks == 1 and "29 asked for" in plain.stopped
+    half = _climber(_Truncated()).search(jax.random.key(0), float("inf"), 29)
+    assert half.n_starts == 29 and 0 < half.n_finite < 29 and half.n_certified == half.n_finite and half.n_peaks == 1
     assert half.summary()["finite"] == half.n_finite
 
 
@@ -345,7 +374,7 @@ def test_search_counts_the_peaks_of_benchmark_targets(name, peaks):
     from benchmarks.samplers.targets import build
 
     target = build(name)
-    search = _climber(target).search(jax.random.key(1), float("inf"), target=512)
+    search = _climber(target).search(jax.random.key(1), float("inf"), 512)
     print(f"{name}: {search.summary()}")
     assert search.n_peaks == peaks
 
@@ -545,7 +574,7 @@ def test_the_default_on_one_peak_starts_there_and_runs_plain_chains_with_a_full_
     posterior = mcmc(target, jax.random.key(0), processes=1)
     d = posterior.diagnostics
     assert d["converged"] and d["rungs"] == 1 and d["peaks_found"] == 1 and d["peaks_that_matter"] == 1 and d["ladder_reason"] is None, d["status"]
-    assert d["mass_matrix"] == "full" and d["starts_used"] >= SEARCH_STARTS and d["peak_search"].startswith("searched")
+    assert d["mass_matrix"] == "full" and d["starts_used"] == climbs_needed(0.05, 0.01) and d["peak_search"].startswith("searched")
     # started in the posterior with its covariance as the shape: short trajectories from the first scan, and warm-up over
     # after the first window, two slow ones and the last
     rates = [w["gradients"] / (d["replicas"] * w["scans"]) for w in d["warmup"]]

@@ -3,7 +3,9 @@
 A run is keyed by everything that says what is estimated and how: the specification (after edits), the data, the method
 settings and the random seed. The time a run may take (`BUDGET`) is recorded with it and is not part of its key: a stored
 run answers a request whatever the time allowed, unless it stopped short of its convergence tests and the request allows
-more time than it had, in which case it is run again and replaced (decision 102). Its folder holds:
+more time than it had, in which case it is run again and replaced (decision 102). Nor is how the work is spread over the
+machine (`SPREAD`): runs that differ only in that are different draws from the same posterior, and one answers for the
+other (decision 109). Its folder holds:
 
     spec.yaml       the specification that was estimated
     run.json        the key, the edits applied, a fingerprint of the data, the settings, and the method used
@@ -38,6 +40,7 @@ from mutatis.versions.pipeline import prepare
 SUMMARY_DRAWS = 4000
 DRAWS_AT_ONCE = 500         # quantities are computed for this many draws at a time, since the working memory of every draw in a batch is held at once
 BUDGET = ("max_seconds",)   # settings that say how long a run may take, not what it estimates: recorded, and left out of the key
+SPREAD = ("processes",)     # settings that say how the work is spread over the machine, not what is estimated: recorded, and left out of the key
 
 log = logging.getLogger(__name__)
 
@@ -60,7 +63,7 @@ def data_fingerprint(dataset: Dataset) -> str:
 
 
 def run_key(model: Model, dataset: Dataset, settings: dict, seed: int) -> str:
-    settings = {k: v for k, v in settings.items() if k not in BUDGET}
+    settings = {k: v for k, v in settings.items() if k not in BUDGET + SPREAD}
     payload = json.dumps({"model": model_to_dict(model), "data": data_fingerprint(dataset), "settings": settings, "seed": seed}, sort_keys=True, default=str)
     return hashlib.sha256(payload.encode()).hexdigest()[:16]
 
@@ -115,6 +118,8 @@ def _summarise_quantities(problem, posterior, key, report, by_draw: dict | None 
 
 
 def _equal_weight_draws(posterior, key):
+    """The draws a summary is made from: the posterior's own, each once, when their weights are equal (every sampler's are);
+    otherwise SUMMARY_DRAWS of them picked by weight."""
     if np.allclose(posterior.weights, posterior.weights[0]):
         return jnp.asarray(posterior.particles)
     return jnp.asarray(posterior.resample(key, SUMMARY_DRAWS))
@@ -203,7 +208,7 @@ def compare_with_reference(result: "Result", path: str | Path, reference_draws: 
 
 
 def _summarise_parameters(problem, posterior: Posterior, key) -> dict:
-    draws = posterior.resample(key, SUMMARY_DRAWS)
+    draws = _equal_weight_draws(posterior, key)
     values = jax.vmap(problem.parameters)(draws)
     parameters = {}
     for name, info in problem.system.parameters.items():
@@ -213,7 +218,7 @@ def _summarise_parameters(problem, posterior: Posterior, key) -> dict:
         if info.kind == "no_prior":
             parameters[name] = {"no_prior": True}  # its draws are placeholders; its effect is reported as ranges
             continue
-        samples = np.asarray(values[name]).reshape(SUMMARY_DRAWS, -1)
+        samples = np.asarray(values[name]).reshape(len(draws), -1)
         labels = _element_labels(name, info.axes, problem.system.sets)
         for i, label in enumerate(labels):
             column = samples[:, i]

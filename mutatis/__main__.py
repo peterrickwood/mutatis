@@ -10,8 +10,8 @@
     python -m mutatis inspect results [--port 8765]      a read-only web page over a results store
 
 `run` and `attribute` take the settings of the method that estimates (`mutatis.infer.estimate.settings`): the common ones of
-the general sampler have options of their own (--starts, --rungs, --replicas, --precision, --processes, --max-seconds), and
-any setting of any method can be given as --set NAME=VALUE. A setting the method does not have is an error.
+the general sampler have options of their own (where its chains start and how many, the ladder, how strict the convergence
+tests are, how hard the peak search looks, the time limit), and any setting of any method can be given as --set NAME=VALUE. A setting the method does not have is an error.
 
 Every model goes through the same commands; nothing here knows what kind of model it is.
 """
@@ -25,7 +25,8 @@ import yaml
 
 METHODS = ["auto", "mcmc", "exact_regression", "peak"]   # 'auto' and every sampler of mutatis.infer.estimate (a test keeps them in step)
 OWN_OPTIONS = {"draws": "n_draws", "max_seconds": "max_seconds", "starts": "starts", "rungs": "rungs", "replicas": "replicas", "precision": "precision",
-               "processes": "processes"}   # the command line's own options for settings, and the setting each one gives
+               "processes": "processes", "rhat": "rhat", "tail_ess": "tail_ess", "round_trips": "round_trips", "miss_probability": "miss_probability",
+               "smallest_peak": "smallest_peak", "search_share": "search_share", "search_limit": "search_limit"}   # the command line's own options for settings, and the setting each one gives
 
 
 def _value(text: str):
@@ -78,6 +79,15 @@ def main(argv=None) -> int:
         estimating.add_argument("--replicas", type=_value, help="mcmc: the number of chains. auto (the default): one for each CPU, at least 4")
         estimating.add_argument("--precision", type=float, help="mcmc: the error allowed in a posterior mean, in posterior standard deviations (default 0.05, "
                                                                 "which asks for 400 effective draws; 0.025 asks for 1,600)")
+        estimating.add_argument("--rhat", type=float, help="mcmc: the chains must agree this closely on every unknown (R-hat below it; default 1.01)")
+        estimating.add_argument("--tail-ess", type=int, help="mcmc: effective draws wanted in the tails, the 5%% and 95%% points (default 400)")
+        estimating.add_argument("--round-trips", type=int, help="mcmc, with a ladder: trips from the ladder's easy end to the posterior and back wanted of each chain (default 2)")
+        estimating.add_argument("--smallest-peak", type=float, help="mcmc and peak: the peak search is to find a peak that this share of starting draws leads to "
+                                                                    "(default 0.01, 1 in 100) ...")
+        estimating.add_argument("--miss-probability", type=float, help="... with at most this chance of missing it (default 0.05, 1 in 20). The two give the number of "
+                                                                       "climbs: 299 at the defaults, 59 for --smallest-peak 0.05, 2995 for 0.001")
+        estimating.add_argument("--search-share", type=float, help="mcmc: the most of the time limit the peak search may use (default 0.1)")
+        estimating.add_argument("--search-limit", type=int, help="mcmc and peak: no peak search for a model with more unknowns than this (default 200)")
         estimating.add_argument("--processes", type=_value, help="mcmc and peak: worker processes. auto (mcmc's default): as many as there are CPUs")
         estimating.add_argument("--set", action="append", default=[], metavar="NAME=VALUE",
                                 help="any other setting of the method, for example --set step=hmc; may be given more than once. A setting the method does not have is an error")

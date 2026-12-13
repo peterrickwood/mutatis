@@ -67,6 +67,28 @@ def test_the_time_a_run_may_take_is_not_part_of_its_key(tmp_path, monkeypatch, c
                     "already in the store", "already in the store"]
 
 
+def test_how_the_work_is_spread_is_not_part_of_a_run_s_key(tmp_path, monkeypatch):
+    """With a stand-in for the sampler: a stored run answers a request that differs only in the number of worker processes,
+    which is recorded with the run that was made. Any other setting is another run."""
+    _, dataset = flat_var_and_data()
+    model, made = toy("two_variable"), []
+
+    def stand_in(problem, key, method, **options):
+        made.append(options)
+        draws = np.asarray(jax.vmap(problem.draw_prior)(jax.random.split(key, 50)))
+        return Posterior(draws, np.full(50, 1 / 50), None, "stand-in", {"converged": True})
+
+    monkeypatch.setattr(runs, "estimate", stand_in)
+    first = runs.run(model, dataset, store=tmp_path, method="mcmc", processes=4)
+    assert first.run["settings"]["processes"] == 4
+    for processes in (1, 8, "auto"):
+        again = runs.run(model, dataset, store=tmp_path, method="mcmc", processes=processes)
+        assert again.folder == first.folder and again.run["settings"]["processes"] == 4
+    assert runs.run(model, dataset, store=tmp_path, method="mcmc").folder == first.folder      # the default too
+    assert made == [{"processes": 4}]
+    assert runs.run(model, dataset, store=tmp_path, method="mcmc", processes=4, replicas=8).folder != first.folder
+
+
 def test_storing_a_run_computes_its_quantities_once(tmp_path, monkeypatch):
     """The summary and the file of draws come from one computation of the reported quantities."""
     _, dataset = flat_var_and_data()
@@ -179,8 +201,9 @@ def test_a_run_s_settings_are_its_method_s_and_do_not_change_unnoticed():
     assert runs._settings(prepare(model, dataset), "mcmc", {"max_seconds": 60.0}, ("y[a]",)) == {
         "route": "read_off", "start": "data", "method": "mcmc", "step": "nuts", "rungs": "decide", "reference": "auto", "replicas": "auto", "starts": "search",
         "precision": 0.05, "max_seconds": 60.0, "initial_rungs": 8, "max_rungs": 64, "hmc_max_steps": 10, "random_walk_steps": 10, "target_acceptance": None,
-        "dense_limit": 200, "processes": "auto", "report": ["y[a]"]}
-    assert settings("peak") == {"n_draws": 2000, "max_seconds": 600.0, "processes": 1}
+        "dense_limit": 200, "processes": "auto", "rhat": 1.01, "tail_ess": 400, "round_trips": 2, "miss_probability": 0.05, "smallest_peak": 0.01,
+        "search_share": 0.1, "search_limit": 200, "report": ["y[a]"]}
+    assert settings("peak") == {"n_draws": 2000, "max_seconds": 600.0, "processes": 1, "miss_probability": 0.05, "smallest_peak": 0.01, "search_limit": 200}
     assert settings("exact_regression") == {"n_draws": 4000, "report": (), "max_tries": 10_000}
     assert HOOKS == ("counted",) and not set(HOOKS) & set(settings("mcmc"))
 
@@ -208,3 +231,32 @@ def test_a_setting_the_method_does_not_have_is_an_error(tmp_path, capsys):
     for wrong in (["--draws", "300", "--set", "n_draws=200"], ["--set", "n_draws"], ["--set", "=3"]):
         with pytest.raises(SystemExit):
             main(command + wrong)
+
+
+def test_parameters_are_summarised_from_the_draws_themselves():
+    """With equal weights every draw is used once: the summary is the draws' own mean and quantiles, whatever the key. With
+    unequal weights the draws are picked by weight, so a draw with all the weight is the summary."""
+    import jax
+
+    model, dataset = flat_var_and_data()
+    problem = prepare(model, dataset)
+    z = np.random.default_rng(0).normal(size=(37, problem.size))
+    posterior = Posterior(z, np.full(37, 1 / 37), None, "made up")
+    summary = runs._summarise_parameters(problem, posterior, jax.random.key(0))["parameters"]
+    assert summary == runs._summarise_parameters(problem, posterior, jax.random.key(1))["parameters"]
+    values = jax.vmap(problem.parameters)(jnp.asarray(z))
+    checked = 0
+    for name, info in problem.system.parameters.items():
+        if info.kind in ("fixed", "no_prior"):
+            continue
+        columns = np.asarray(values[name]).reshape(37, -1)
+        for i, label in enumerate(runs._element_labels(name, info.axes, problem.system.sets)):
+            entry = summary[label]
+            np.testing.assert_allclose([entry["mean"], entry["sd"], entry["q05"], entry["q50"], entry["q95"]],
+                                       [columns[:, i].mean(), columns[:, i].std(), *np.quantile(columns[:, i], [0.05, 0.5, 0.95])], rtol=1e-12)
+            checked += 1
+    assert checked >= 4
+    one = Posterior(z, np.eye(37)[5], None, "made up")
+    for label, entry in runs._summarise_parameters(problem, one, jax.random.key(0))["parameters"].items():
+        if "mean" in entry:
+            assert entry["sd"] == pytest.approx(0.0, abs=1e-12) and entry["mean"] == pytest.approx(entry["q50"])
