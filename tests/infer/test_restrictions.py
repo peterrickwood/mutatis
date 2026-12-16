@@ -10,8 +10,11 @@ import pytest
 from mutatis.compile.system import compile_model
 from mutatis.infer.estimate import estimate
 from mutatis.infer.problem import build_problem
+from mutatis.measure.data import arrange
+from mutatis.quantities.simulate import simulate_data
 from mutatis.spec import edits as e
 from mutatis.spec.model import Restriction
+from mutatis.spec.yaml_io import load_model
 from mutatis.versions.pipeline import solver
 from tests.infer.targets import PLAIN_CHAINS
 from tests.infer.test_regression import FLAT, flat_var
@@ -128,21 +131,23 @@ def test_a_restricted_posterior_from_chains_matches_importance_sampling_from_the
     assert np.all(np.abs(ours.mean(axis=0) - mean) < 5 * se), (ours.mean(axis=0), mean, se)
 
 
+TWO_SHOCK_TRUTH = {"demand.rho": 0.6, "demand.S": [[1.0, 0.3], [0.3, 0.5]], "demand.Q": np.eye(2), "price.a": 0.5}
+
+
+def _on_simulated_data(model, true: dict, periods: int = 80):
+    """The posterior problem of `model` on data simulated from it at the parameter values `true`."""
+    system = compile_model(model)
+    solve = solver(system)
+    dataset = simulate_data(system, solve({k: jnp.asarray(v, dtype=float) for k, v in true.items()}), jax.random.key(4), periods)
+    return build_problem(system, solve, arrange(system, dataset, model.data))
+
+
 def test_ranges_with_a_sampler_on_a_forward_looking_model():
     """Ranges outside the regression formula (stage 1's bounds, second consumer): a forward-looking model whose two shocks are
     mixed by a rotation with no prior. The price's response to the first shock at horizon h is rho^h / (1 - a rho) times the
     first entry of chol(S) q1, and the restriction asks that entry to be at least 0; so over allowed rotations the response runs
     from 0 to rho^h sqrt(S[d1, d1]) / (1 - a rho), for every posterior draw."""
-    from mutatis.versions.pipeline import solver as make_solver
-
-    model = e.SetPrior("demand.Q", prior="none").apply(toy("two_shock_forward_looking"))
-    system = compile_model(model)
-    solve = make_solver(system)
-    true = {"demand.rho": 0.6, "demand.S": [[1.0, 0.3], [0.3, 0.5]], "demand.Q": np.eye(2), "price.a": 0.5}
-    from mutatis.measure.data import arrange
-    from mutatis.quantities.simulate import simulate_data
-    dataset = simulate_data(system, solve({k: jnp.asarray(v, dtype=float) for k, v in true.items()}), jax.random.key(4), 80)
-    problem = build_problem(system, solve, arrange(system, dataset, model.data))
+    problem = _on_simulated_data(e.SetPrior("demand.Q", prior="none").apply(toy("two_shock_forward_looking")), TWO_SHOCK_TRUTH)
     report = ("response(p, e[s1], horizons=0..3)",)
     posterior = estimate(problem, jax.random.key(5), method="mcmc", **PLAIN_CHAINS, replicas=4, n_draws=40, report=report, processes=1)
     assert posterior.method == "mcmc (nuts, 1 rung) + ranges" and posterior.diagnostics["plausibility"] == 1.0
@@ -152,3 +157,79 @@ def test_ranges_with_a_sampler_on_a_forward_looking_model():
     expected = rho[:, None] ** np.arange(4) * np.sqrt(S11[:, 0, 0])[:, None] / (1 - a * rho)[:, None]
     np.testing.assert_allclose(upper, expected, rtol=1e-9)
     np.testing.assert_allclose(lower, 0.0, atol=1e-9)
+
+
+
+# A two-variable VAR whose forecast errors are split into two shocks by a rotation, with proper priors on everything: the
+# coefficients are not flat, so the exact regression formula does not apply, and no sampler can move the rotation.
+ROTATED = """
+model: rotated
+time: quarterly
+sets:
+  series: [a, b]
+  shocks: [s1, s2]
+blocks:
+  dynamics:
+    outputs: ["y[series]"]
+    parameters:
+      c:     {shape: [series], prior: "normal(0, 10)"}
+      B:     {shape: [series, series], prior: "normal(0, 1)"}
+      Sigma: {shape: [series, series], domain: positive_definite, prior: "inverse_wishart(df=4, scale=identity)"}
+      Q:     {shape: [series, shocks], domain: orthogonal, prior: uniform}
+    shocks:
+      "eps[shocks]": "normal(0, 1)"
+    equations:
+      - "y = c + B @ y(-1) + chol(Sigma) @ Q @ eps"
+data:
+  a: {observes: "y[a]"}
+  b: {observes: "y[b]"}
+restrictions:
+  first_rises: {quantity: "response(y[a], eps[s1], horizons=0)", require: ">= 0"}
+"""
+ROTATED_TRUTH = {"dynamics.c": [0.0, 0.0], "dynamics.B": [[0.5, 0.1], [0.0, 0.4]], "dynamics.Sigma": [[1.0, 0.3], [0.3, 0.5]], "dynamics.Q": np.eye(2)}
+
+
+WITH_ROTATION = {"two_shock_forward_looking": (lambda: toy("two_shock_forward_looking"), TWO_SHOCK_TRUTH, "demand.Q", "response(p, e[s1], horizons=0)"),
+                 "rotated": (lambda: load_model(ROTATED), ROTATED_TRUTH, "dynamics.Q", "response(y[a], eps[s1], horizons=0)")}
+
+
+@pytest.mark.parametrize("name", list(WITH_ROTATION))
+def test_a_rotation_with_a_prior_is_drawn_apart_from_the_sampler(name):
+    """A rotation with an even prior, proper priors on everything else, in a model the exact formula does not cover (decision
+    116): on a forward-looking model with hidden states and on a VAR with proper priors on its coefficients. No sampler can
+    move a rotation, so the sampler (here the peak method, which is quick) draws the rest with the rotation held fixed, and
+    each draw then gets a rotation from its prior at which the restriction holds. In both models the restriction is that the
+    first entry of chol(.) q1 is at least 0, which for a lower-triangular factor is Q[0, 0] >= 0: under the even prior q1 is
+    (cos t, sin t) with t uniform on (-pi/2, pi/2), so Q[0, 0] has mean 2/pi and variance 1/2 - 4/pi^2."""
+    model, true, q, _ = WITH_ROTATION[name]
+    problem = _on_simulated_data(model(), true)
+    assert problem.proper and not problem.gradient_ready
+    posterior = estimate(problem, jax.random.key(5), method="peak", n_draws=200)
+    d = posterior.diagnostics
+    assert posterior.method == "peak (normal approximation) + a rotation from its prior" and d["plausibility"] == 1.0 and "bounds" not in d
+    assert d["status"].endswith(f"{q} apart (a rotation from its prior): 200 of 200 draws have a rotation that meets the restrictions") and d["peak_search"].startswith("searched")
+    values = jax.vmap(problem.parameters)(jnp.asarray(posterior.particles))
+    Q = np.asarray(values[q])
+    np.testing.assert_allclose(np.einsum("nij,nik->njk", Q, Q), np.broadcast_to(np.eye(2), (200, 2, 2)), atol=1e-12)
+    assert np.all(np.asarray(jax.vmap(problem.restriction_values)(values)) >= 0) and Q[:, 0, 0].min() >= 0
+    assert abs(Q[:, 0, 0].mean() - 2 / np.pi) < 5 * np.sqrt((0.5 - 4 / np.pi**2) / 200), Q[:, 0, 0].mean()
+    assert 0.3 < np.mean(Q[:, 1, 0] > 0) < 0.7                                        # and nothing fixes the sign of the other entry
+
+
+@pytest.mark.medium
+@pytest.mark.parametrize("name", list(WITH_ROTATION))
+def test_chains_with_the_rotation_drawn_apart_give_the_rest_as_the_ranges_route_does(name):
+    """The automatic choice for such a model is the general sampler, which now has a route. Everything but the rotation is, draw
+    for draw, what the same sampler gives with the rotation left without a prior (the ranges route, checked against a formula
+    above); the rotation is a draw at which the restriction holds."""
+    model, true, q, quantity = WITH_ROTATION[name]
+    problem, without_prior = _on_simulated_data(model(), true), _on_simulated_data(e.SetPrior(q, prior="none").apply(model()), true)
+    run = lambda p, method: estimate(p, jax.random.key(5), method=method, **PLAIN_CHAINS, replicas=4, n_draws=200, report=(quantity,), processes=1)
+    posterior, ranges = run(problem, "auto"), run(without_prior, "mcmc")   # ranges need a quantity to give ranges of
+    d = posterior.diagnostics
+    assert posterior.method == "mcmc (nuts, 1 rung) + a rotation from its prior" and d["plausibility"] == 1.0 and d["converged"] and d["min_ess"] >= 400, d["status"]
+    ours, theirs = (jax.vmap(p.parameters)(jnp.asarray(draws.particles)) for p, draws in ((problem, posterior), (without_prior, ranges)))
+    for parameter in ours:
+        if parameter != q:
+            np.testing.assert_array_equal(ours[parameter], theirs[parameter])
+    assert np.all(np.asarray(jax.vmap(problem.restriction_values)(ours)) >= 0)

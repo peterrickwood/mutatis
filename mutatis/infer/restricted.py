@@ -126,24 +126,32 @@ class RestrictedOthers:
         return out
 
 
-def ranges_posterior(problem, key, sampler, n_draws: int = 1000, report: tuple[str, ...] = (), max_tries: int = 10_000, **options):
-    """Ranges with any sampler: for a problem whose only unknown without a prior is a rotation the likelihood ignores, and
-    whose other unknowns have proper priors (a model the exact regression formula does not cover).
+LIFTED = ("converged", "max_rhat", "min_ess", "divergences", "divergences_outside", "divergence_note", "round_trips", "findings", "peak_search")   # the sampler's account of itself that the result states as its own
 
-    The other unknowns are sampled by `sampler` with the rotation held fixed and the restrictions left out, since they involve
-    the rotation; the likelihood is first checked, at prior draws, not to change with the rotation. Then for each of `n_draws`
-    draws from that posterior, every `report` quantity's smallest and largest value over the rotations the restrictions allow
-    (`RestrictedOthers`), dropping draws for which none is allowed (the share kept is `plausibility`), as the exact regression
-    formula does for regressions.
+
+def rotation_apart(problem, key, sampler, n_draws: int = 1000, report: tuple[str, ...] = (), max_tries: int = 10_000, **options):
+    """A posterior by any sampler for a problem with a rotation, which no sampler can move: the rotation is dealt with apart,
+    draw by draw, as the exact regression formula does for regressions. It applies when the likelihood ignores the rotation
+    (checked at prior draws) and every other unknown has a proper prior.
+
+    The other unknowns are sampled by `sampler` with the rotation held fixed and the restrictions left out, since they may
+    involve the rotation. Then for each of `n_draws` draws from that posterior (`RestrictedOthers`):
+
+    - a rotation with a prior: a draw from its prior at which the restrictions hold (up to `max_tries` tries);
+    - a rotation with no prior: every `report` quantity's smallest and largest value over the rotations the restrictions allow.
+
+    Draws for which no rotation is allowed are dropped; the share kept is `plausibility`. With a prior, the rotation is drawn
+    for each draw of the rest until one meets the restrictions, so a draw of the rest is not given less weight for having few
+    rotations that suit it (the same convention as the exact formula's).
     """
     from mutatis.infer.posterior import Posterior
 
-    no_prior = [u for u in problem.layout.unknowns if u.no_prior]
-    if len(no_prior) != 1 or not isinstance(no_prior[0].domain, Orthogonal):
-        raise ValueError("ranges with a sampler need exactly one unknown with no prior, a rotation")
-    rotation = no_prior[0]
+    rotations = [u for u in problem.layout.unknowns if isinstance(u.domain, Orthogonal)]
+    if len(rotations) != 1 or any(u.no_prior for u in problem.layout.unknowns if u is not rotations[0]):
+        raise ValueError("a rotation is dealt with apart from the sampler only when it is the one rotation, and nothing else is without a prior")
+    rotation = rotations[0]
     if not all(u.prior.proper for u in problem.layout.unknowns if not u.no_prior and u.prior is not None):
-        raise ValueError("ranges with a sampler need proper priors on everything but the rotation")
+        raise ValueError("with a rotation dealt with apart, a sampler needs proper priors on everything else")
     n = rotation.shape[0]
     key_check, key_sample, key_pick, key_ranges = jax.random.split(key, 4)
     reduced = problem.with_fixed({rotation.name: jnp.eye(n)}, apply_restrictions=False)
@@ -152,7 +160,8 @@ def ranges_posterior(problem, key, sampler, n_draws: int = 1000, report: tuple[s
     for z in jax.vmap(reduced.draw_prior)(jax.random.split(k2, 4)):
         a, b = (float(p.log_likelihood(z)) for p in alternatives)
         if not np.isclose(a, b, rtol=1e-9, atol=1e-9):
-            raise ValueError(f"the likelihood changes with {rotation.name} ({a} against {b}), so it cannot be left without a prior")
+            raise ValueError(f"the likelihood changes with {rotation.name} ({a} against {b}), so it cannot be " +
+                             ("left without a prior" if rotation.no_prior else "drawn apart from the rest, and no sampler here can move a rotation"))
 
     sampled = sampler(reduced, key_sample, **options)
     others = RestrictedOthers(problem, (rotation,), report)
@@ -164,10 +173,15 @@ def ranges_posterior(problem, key, sampler, n_draws: int = 1000, report: tuple[s
             continue
         values, bounds = result
         draws.append(np.asarray(problem.layout.unconstrain(values)))
-        lower.append(bounds[0])
-        upper.append(bounds[1])
+        if bounds is not None:
+            lower.append(bounds[0])
+            upper.append(bounds[1])
     if not draws:
         raise ValueError("no draw has a rotation that satisfies the restrictions")
-    diagnostics = {"sampler": sampled.method, "sampler_diagnostics": sampled.diagnostics, "plausibility": len(draws) / n_draws,
-                   "bounds": others.split(np.stack(lower), np.stack(upper))}
-    return Posterior(np.stack(draws), np.full(len(draws), 1.0 / len(draws)), None, f"{sampled.method} + ranges", diagnostics)
+    how = "ranges" if rotation.no_prior else "a rotation from its prior"
+    diagnostics = {name: sampled.diagnostics[name] for name in LIFTED if name in sampled.diagnostics}
+    diagnostics |= {"sampler": sampled.method, "sampler_diagnostics": sampled.diagnostics, "plausibility": len(draws) / n_draws,
+                    "status": f"{sampled.diagnostics.get('status')}; {rotation.name} apart ({how}): {len(draws)} of {n_draws} draws have a rotation that meets the restrictions"}
+    if rotation.no_prior:
+        diagnostics["bounds"] = others.split(np.stack(lower), np.stack(upper))
+    return Posterior(np.stack(draws), np.full(len(draws), 1.0 / len(draws)), None, f"{sampled.method} + {how}", diagnostics)

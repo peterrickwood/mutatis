@@ -1,8 +1,9 @@
 """Choosing a sampler for a posterior problem.
 
 - Improper priors (flat or Jeffreys), or parameters with no prior: the exact regression formula, if the model qualifies.
-- A rotation with no prior that the likelihood ignores, with proper priors on everything else, in a model the formula does not
-  cover: the default sampler for the rest, then ranges over the rotation for each draw (`mutatis.infer.restricted`).
+- A rotation that the likelihood ignores, with proper priors on everything else, in a model the formula does not cover: no
+  sampler can move a rotation, so the chosen sampler draws the rest, and then for each draw the rotation is drawn from its
+  prior where the restrictions hold, or, with no prior, given ranges (`mutatis.infer.restricted.rotation_apart`).
 - Restrictions on what a sampler estimates: the sampler is given the problem without them, and the draws where they hold are
   kept (`_where_restrictions_hold`; decision 105). The exact formula does the same itself.
 - Otherwise: `mcmc`, the general sampler (a peak search, chains started at the peaks, a tempering ladder when there are
@@ -26,7 +27,8 @@ from mutatis import _jax_config  # noqa: F401
 from mutatis.infer.mcmc import mcmc, peak
 from mutatis.infer.posterior import Posterior, SettingError
 from mutatis.infer.regression import NotApplicable, regression_posterior
-from mutatis.infer.restricted import ranges_posterior
+from mutatis.dist.domains import Orthogonal
+from mutatis.infer.restricted import rotation_apart
 from mutatis.numerics.batching import in_batches
 
 RESTRICTIONS_AT_ONCE = 100   # draws whose restrictions are evaluated in one compiled call
@@ -106,8 +108,12 @@ def _where_restrictions_hold(problem, sampler, key, first_answer=None, **options
     return where_they_hold(sampler(problem.with_fixed({}, apply_restrictions=False), key, **options))
 
 
-def _ranges_apply(problem) -> bool:
-    return bool(problem.no_prior_unknowns) and all(u.prior.proper for u in problem.parameter_unknowns)
+def _rotation_is_apart(problem) -> bool:
+    """The problem has a rotation (with a prior or without), nothing else is without a prior, and every prior is proper: then a
+    sampler draws the rest and the rotation is dealt with apart (`rotation_apart`, which checks that the likelihood ignores it)."""
+    rotations = [u for u in problem.layout.unknowns if isinstance(u.domain, Orthogonal)]
+    return (len(rotations) == 1 and all(u is rotations[0] for u in problem.no_prior_unknowns)
+            and all(u.prior.proper for u in problem.parameter_unknowns))
 
 
 KINDS = {int: "a whole number", float: "a number", str: "a word", bool: "true or false", type(None): "nothing"}   # the plain types a setting can state, in words
@@ -150,14 +156,14 @@ def estimate(problem, key, method: str = "auto", first_answer=None, **options) -
 
     `first_answer`: a function handed the general sampler's first answer while the run goes on (`mcmc`), as a posterior of
     `problem`. It is not called by a method that has no first answer, nor for a problem estimated in independent parts or
-    with ranges over a rotation (each of those would need its own way of putting a whole answer together early)."""
+    with a rotation dealt with apart (each of those would need its own way of putting a whole answer together early)."""
     chosen = choose_method(problem) if method == "auto" else method
     if chosen not in SAMPLERS:
         raise ValueError(f"unknown method {chosen!r}: use auto or one of {', '.join(SAMPLERS)}")
     taken, takers = set(settings(chosen)), [SAMPLERS[chosen]]
-    if chosen != "exact_regression" and _ranges_apply(problem):   # the ranges step's own settings, beside the sampler's
-        taken |= set(inspect.signature(ranges_posterior).parameters) - {"problem", "key", "sampler", "options"}
-        takers.append(ranges_posterior)
+    if chosen != "exact_regression" and _rotation_is_apart(problem):   # the rotation step's own settings, beside the sampler's
+        taken |= set(inspect.signature(rotation_apart).parameters) - {"problem", "key", "sampler", "options"}
+        takers.append(rotation_apart)
     if set(options) - taken:
         raise SettingError(f"the method {chosen} has no setting {', '.join(sorted(set(options) - taken))}; its settings are {', '.join(sorted(taken))}")
     _check_types(chosen, takers, options)
@@ -169,12 +175,12 @@ def estimate(problem, key, method: str = "auto", first_answer=None, **options) -
         try:
             return regression_posterior(problem, key, **options)
         except NotApplicable as reason:
-            if method == "auto" and _ranges_apply(problem):
-                return ranges_posterior(problem, key, mcmc, **options)
+            if method == "auto" and _rotation_is_apart(problem):
+                return rotation_apart(problem, key, mcmc, **options)
             raise NotApplicable(f"with improper priors the method chosen automatically is the exact regression formula, which does not apply here: {reason}. "
                                 "The methods peak and mcmc take improper priors; ask for one by name") from None
-    if _ranges_apply(problem):
-        return ranges_posterior(problem, key, SAMPLERS[chosen], **options)
+    if _rotation_is_apart(problem):
+        return rotation_apart(problem, key, SAMPLERS[chosen], **options)
     if getattr(problem, "restrictions", None):
         return _where_restrictions_hold(problem, SAMPLERS[chosen], key, first_answer, **options)
     if first_answer is not None and "first_answer" in inspect.signature(SAMPLERS[chosen]).parameters:

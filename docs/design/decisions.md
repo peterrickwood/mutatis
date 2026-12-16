@@ -1721,3 +1721,28 @@ answer's, which they are unless a later peak superseded it. Not done: a first an
 independent parts, or with ranges over a rotation; each would need its own way of putting a whole answer together
 early, and neither is a case where a run is long. Alternative: keep a stopped run's first answer as its result; not
 taken, because nothing would then distinguish it from a run that ended.
+
+**116. A rotation with a prior is drawn apart from the sampler, as one without a prior already was (2026-12-16; decided
+by Peter).** Found while explaining when the exact formula applies: a model with a rotation under the even prior and
+proper priors on everything else had no method. The automatic choice was the general sampler, which refused (no smooth
+map takes ordinary numbers onto all rotations, so no gradient move can change one) and pointed to the exact formula;
+the formula refused because the model is not regressions with flat priors. A VAR with informative priors on its
+coefficients is such a model, and so is the forward-looking toy with two shocks, which the inspector's test had been
+storing from prior draws for this reason. Removing the rotation's prior made the same model estimable, as ranges
+(decision 48). Now the route of decision 48 covers both: where the likelihood ignores the rotation (checked at prior
+draws) and every other prior is proper, the chosen sampler draws the rest with the rotation held fixed and the
+restrictions left out, and each draw then gets its rotation: from its prior where the restrictions hold, or, with no
+prior, as ranges (`rotation_apart`, which was `ranges_posterior`; the per-draw step is the one the exact formula
+uses). It works with every sampler, the peak method included. The convention is the exact formula's: for each draw of
+the rest, rotations are drawn until one meets the restrictions, so a draw of the rest is not given less weight for
+having few rotations that suit it. The result now states the sampler's account of itself as its own (converged,
+R-hat, effective sample size, the peak search's statement), which the ranges route had kept one level down, so a
+stored run of either kind shows whether it converged. Checked on two models of different families: Q[0, 0] under the
+restriction has the mean the even prior gives it (2/pi), every draw meets the restriction, and with chains everything
+but the rotation is, draw for draw, what the ranges route gives. Not changed: a model whose likelihood depends on the
+rotation still has no method, and is told so. Through `run()` the new case works: stored, with its
+convergence and its reported quantities. Not fixed, found on the way and older than this change: the ranges case
+(no prior) on a model that is not regressions works through `estimate()` and not through `run()`. With the sampler
+named, `run()` passes the report to the exact formula only, and ranges of nothing fail with an index error; with the
+automatic choice, `run()` names the exact formula itself, so `estimate()` does not fall back to the sampler. And the
+exact formula named for a model with proper priors refuses with a message about improper priors.
