@@ -26,7 +26,7 @@ import yaml
 METHODS = ["auto", "mcmc", "exact_regression", "peak"]   # 'auto' and every sampler of mutatis.infer.estimate (a test keeps them in step)
 OWN_OPTIONS = {"draws": "n_draws", "max_seconds": "max_seconds", "starts": "starts", "rungs": "rungs", "replicas": "replicas", "precision": "precision",
                "processes": "processes", "rhat": "rhat", "tail_ess": "tail_ess", "round_trips": "round_trips", "miss_probability": "miss_probability",
-               "smallest_peak": "smallest_peak", "search_share": "search_share", "search_limit": "search_limit", "valley": "valley", "minor_peak": "minor_peak",
+               "smallest_peak": "smallest_peak", "search_limit": "search_limit", "valley": "valley", "minor_peak": "minor_peak",
                "warmup_rhat": "warmup_rhat", "ladder_after": "ladder_after", "max_kept": "max_kept"}   # the command line's own options for settings, and the setting each one gives
 
 
@@ -87,7 +87,6 @@ def main(argv=None) -> int:
                                                                     "(default 0.01, 1 in 100) ...")
         estimating.add_argument("--miss-probability", type=float, help="... with at most this chance of missing it (default 0.05, 1 in 20). The two give the number of "
                                                                        "climbs: 299 at the defaults, 59 for --smallest-peak 0.05, 2995 for 0.001")
-        estimating.add_argument("--search-share", type=float, help="mcmc: the most of the time limit the peak search may use (default 0.1)")
         estimating.add_argument("--search-limit", type=int, help="mcmc and peak: no peak search for a model with more unknowns than this (default 200)")
         estimating.add_argument("--valley", type=float, help="mcmc and peak: two peaks found are separate when the log density dips by more than this on the "
                                                              "straight line between them (default 2)")

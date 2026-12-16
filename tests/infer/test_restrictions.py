@@ -103,6 +103,12 @@ def test_a_restricted_posterior_from_chains_matches_importance_sampling_from_the
     posterior = estimate(restricted, jax.random.key(3), method="mcmc", **PLAIN_CHAINS, replicas=4, processes=1)
     d = posterior.diagnostics
     assert d["converged"] and d["counted"] == len(posterior.particles) and d["min_ess"] >= 400, d["status"]
+    # With the peak search, a first answer is handed over before the later climbs: like the result, the draws that meet the restriction
+    handed = []
+    searched = estimate(restricted, jax.random.key(3), method="mcmc", replicas=4, processes=1, first_answer=handed.append)
+    assert len(handed) == 1 and "plausibility" in handed[0].diagnostics and "a first answer" in handed[0].diagnostics["status"]
+    assert np.array_equal(handed[0].particles, searched.particles) and len(handed[0].particles) < handed[0].diagnostics["draws_sampled"]
+    assert np.all(np.asarray(jax.vmap(lambda u: _impact(plain, u))(jnp.asarray(handed[0].particles))) >= LIMIT)
     assert d["plausibility"] == len(posterior.particles) / d["draws_sampled"]
 
     def quantities(z):

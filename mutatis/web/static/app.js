@@ -467,7 +467,8 @@ function runHeader(m) {
            ["data", run.data_dates ? run.data_dates.join(" to ") : null], ["seed", run.seed], ["edits from the base model", editList(run.edits)],
            ["log marginal likelihood", d.log_marginal_likelihood === null || d.log_marginal_likelihood === undefined ? "not defined (an improper prior), or not computed" : fmt(d.log_marginal_likelihood)],
            ["draws", d.draws], ["share of draws where the restrictions can hold", d.plausibility === undefined ? null : fmt(d.plausibility)],
-           ["peak search", d.peak_search ? JSON.stringify(d.peak_search) : null]]));
+           ["peak search", d.peak_search ? JSON.stringify(d.peak_search) : null], ["trajectories that broke down", d.divergence_note]]));
+  if (d.provisional) head.append(el("div", {class: "warning", text: "A first answer: the run that stored this was still going, on what gives confidence in it (the rest of its peak search). It is replaced when that run ends."}));
   if (d.converged === false) head.append(el("div", {class: "warning", text: `Not converged: the results are suspect. ${d.status || ""}`}));
   return head;
 }

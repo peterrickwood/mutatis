@@ -17,8 +17,8 @@ warm-up finds separate peaks (decision 82).
   than `valley` (2) log units on the straight line from one to the other. How long the search goes on is the caller's statement of
   what it may miss (decision 110): a peak reached from the share `smallest_peak` of starting draws is to have at most the
   chance `miss_probability` of being missed by every climb, which is N climbs with (1 - smallest_peak)^N <=
-  miss_probability (299 at the defaults, 1 in 100 and 1 in 20). It stops sooner only at the share `search_share` of
-  `max_seconds` (10%). Every result states the limit reached: with N starts, a peak reached from fewer than the share
+  miss_probability (299 at the defaults, 1 in 100 and 1 in 20). It stops sooner only when `max_seconds` runs out. Every
+  result states the limit reached: with N starts, a peak reached from fewer than the share
   1 - miss_probability^(1/N) of starting draws could have been missed. The certificate needs the full Hessian, so there
   is no search above `search_limit` unknowns (200). Each peak's share of the probability is
   taken from the normal approximation there (its height times its volume). Chains start from draws of the normal
@@ -27,6 +27,14 @@ warm-up finds separate peaks (decision 82).
   the curvature there). Where no climb ends at a certified peak, and with `pathfinder`, chains start from Pathfinder runs
   from prior draws (Zhang, Carpenter, Gelman and Vehtari, JMLR 2022), with one scale per unknown from their draws.
   `prior`: prior draws, unit scales.
+- **The order of work** (decision 114): a first answer as soon as possible, then what gives confidence in it, in the time
+  left. Before the chains only the first round of the search is made, one climb for each process, and the chains start at
+  what it finds. Once they have converged the rest of the climbs asked for are made. If those find more peaks that matter
+  than the chains were started at, the chains are run again with a ladder across all of them (the draws of the first
+  chains are not used: chains in separate peaks cannot be pooled, as nothing says how much weight each peak has), and the
+  search then goes on. If `max_seconds` runs out during the later climbs, the result is the converged draws and a peak
+  statement for the climbs made, and `status` says the search stopped short. `first_answer` in the diagnostics says when
+  the first answer came and whether it was superseded.
 - **Ladder** (parallel tempering): chains at "inverse temperatures" beta from 0 to 1. The chain at beta targets
   reference^(1 - beta) x posterior^beta, so beta = 1 is the posterior and beta = 0 the reference: the prior, or a normal
   distribution fitted to the peaks' normal approximations or to Pathfinder's draws ("fitted", needed when the prior is
@@ -103,7 +111,6 @@ MINOR_PEAK = 1e-4             # the default of the setting `minor_peak`: a peak 
 HESSIAN_BATCH = 8             # directions of the Hessian computed at once (mutatis.numerics.batching: the fastest measured)
 MISS_PROBABILITY = 0.05       # the defaults of the settings `miss_probability` and `smallest_peak`: the search makes the climbs that leave a peak
 SMALLEST_PEAK = 0.01          # reached from 1 in 100 starting draws a 1 in 20 chance of being missed by all of them (299 climbs; `climbs_needed`)
-SEARCH_SHARE = 0.1            # the default of the setting `search_share`: at most this share of max_seconds goes to the search, whatever it has found
 LBFGS_ITERATIONS, LBFGS_LINE_SEARCH = 200, 50
 NEWTON_STEPS = 20             # Newton steps after L-BFGS, to certify a peak
 SADDLE_STEPS = 500            # the same, for a climb allowed to step through points that are not concave (the peak method)
@@ -124,6 +131,8 @@ CPU_REPLICAS, ACCELERATOR_REPLICAS, MAX_PROCESSES = 4, 64, 64
 PATHFINDER_RUNS = 4           # Pathfinder runs for the replicas' starts, where no peak was certified to start from
 PATHFINDER_DRAWS = 200
 NEVER, BOTTOM, TOP = -1, 0, 1
+HELD, BROKE_INSIDE, BROKE_OUTSIDE = 0, 1, 2   # how a trajectory ended: it held together; or it broke down (a divergence) with the density finite
+                                              # along it, or by reaching a point where the density is not finite (as where a model has no solution)
 
 
 class MCMCError(RuntimeError):
@@ -158,8 +167,9 @@ def mcmc(problem, key, step: str = "nuts", rungs="decide", reference: str = "aut
          hmc_max_steps: int = 10, random_walk_steps: int = 10, target_acceptance: float | None = None,
          dense_limit: int = DENSE_LIMIT, processes="auto", rhat: float = RHAT_LIMIT, tail_ess: int = TAIL_ESS,
          round_trips: int = ROUND_TRIPS_PER_REPLICA, miss_probability: float = MISS_PROBABILITY, smallest_peak: float = SMALLEST_PEAK,
-         search_share: float = SEARCH_SHARE, search_limit: int = SEARCH_LIMIT, valley: float = VALLEY, minor_peak: float = MINOR_PEAK,
-         warmup_rhat: float = WARMUP_RHAT_LIMIT, ladder_after: int = ESCALATE_AFTER, max_kept: int | str = MAX_KEPT, counted=None) -> Posterior:
+         search_limit: int = SEARCH_LIMIT, valley: float = VALLEY, minor_peak: float = MINOR_PEAK,
+         warmup_rhat: float = WARMUP_RHAT_LIMIT, ladder_after: int = ESCALATE_AFTER, max_kept: int | str = MAX_KEPT, counted=None,
+         first_answer=None) -> Posterior:
     """Sample a posterior problem (contract 2: `log_prior`, `log_likelihood`, `draw_prior`, `size`, `proper`) until the
     convergence tests are met or `max_seconds` (the whole run) is used up.
 
@@ -168,11 +178,16 @@ def mcmc(problem, key, step: str = "nuts", rungs="decide", reference: str = "aut
     goes on until there are enough of those. Every draw is still returned. `estimate()` uses it for the specification's
     restrictions (decision 105).
 
+    `first_answer`, if given, is a function that is handed the first answer when it is in and more work follows (the rest of
+    the peak search): a posterior like the one returned, whose status says it is a first answer. Its draws are the ones
+    returned in the end unless later climbs find another peak that matters (decision 114). The caller can show or store it.
+
     How strict the convergence tests are: `rhat` (R-hat below it, for every unknown), `precision` and `tail_ess` (the bulk and
     tail effective sample sizes), and with a ladder `round_trips` (for each chain). How hard the peak search looks:
     it makes the climbs that leave a peak reached from the share `smallest_peak` of starting draws the chance
-    `miss_probability` of being missed by all of them (`climbs_needed`), within the share `search_share` of `max_seconds`,
-    and is not made above `search_limit` unknowns (decision 110).
+    `miss_probability` of being missed by all of them (`climbs_needed`), and is not made above `search_limit` unknowns
+    (decision 110). Only one climb for each process is made before the chains; the rest follow the first converged answer,
+    in the time left, and if they find more peaks that matter the chains are run again with a ladder (decision 114).
 
     What counts as separate peaks, and which of them get chains: two certified peaks are separate when the log density dips
     by more than `valley` on the straight line between them, and a peak with less than the share `minor_peak` of the
@@ -200,8 +215,8 @@ def mcmc(problem, key, step: str = "nuts", rungs="decide", reference: str = "aut
         raise SettingError("initial_rungs, max_rungs, hmc_max_steps and random_walk_steps are at least 1, dense_limit is not negative, and target_acceptance is between 0 and 1")
     if not rhat > 1 or tail_ess < 0 or round_trips < 0:
         raise SettingError("rhat must be above 1, and tail_ess and round_trips not negative")
-    if not 0 < miss_probability < 1 or not 0 < smallest_peak < 1 or not 0 < search_share <= 1 or search_limit < 0:
-        raise SettingError("miss_probability and smallest_peak are between 0 and 1, search_share is above 0 and at most 1, and search_limit is not negative")
+    if not 0 < miss_probability < 1 or not 0 < smallest_peak < 1 or search_limit < 0:
+        raise SettingError("miss_probability and smallest_peak are between 0 and 1, and search_limit is not negative")
     if not valley > 0 or not 0 <= minor_peak < 1 or not warmup_rhat > 1 or ladder_after < 0:
         raise SettingError("valley is positive, minor_peak is at least 0 and below 1, warmup_rhat is above 1, and ladder_after is not negative")
     if max_kept != "all" and (not isinstance(max_kept, int) or max_kept < MIN_BLOCK):
@@ -223,8 +238,8 @@ def mcmc(problem, key, step: str = "nuts", rungs="decide", reference: str = "aut
     try:
         return _mcmc(problem, key, step, rungs, reference, starts, precision, max_seconds, initial_rungs, max_rungs, hmc_max_steps,
                      random_walk_steps, target_acceptance, dense_limit, clock, hw, R, _Runner(executor), counted,
-                     _Tests(rhat, tail_ess, round_trips, warmup_rhat), _SearchEffort(miss_probability, smallest_peak, search_share, search_limit, valley, minor_peak),
-                     ladder_after, None if max_kept == "all" else max_kept)
+                     _Tests(rhat, tail_ess, round_trips, warmup_rhat), _SearchEffort(miss_probability, smallest_peak, search_limit, valley, minor_peak),
+                     ladder_after, None if max_kept == "all" else max_kept, first_answer)
     finally:
         executor.close()
 
@@ -240,7 +255,7 @@ def _plan(hw: dict, replicas, processes) -> tuple[int, int]:
 
 def _mcmc(problem, key, step, rungs, reference, starts, precision, max_seconds, initial_rungs, max_rungs, hmc_max_steps,
           random_walk_steps, target_acceptance, dense_limit, clock, hw, R, runner, counted=None, tests: "_Tests | None" = None,
-          effort: "_SearchEffort | None" = None, ladder_after: int = ESCALATE_AFTER, max_kept: int | None = MAX_KEPT) -> Posterior:
+          effort: "_SearchEffort | None" = None, ladder_after: int = ESCALATE_AFTER, max_kept: int | None = MAX_KEPT, first_answer=None) -> Posterior:
     tests, effort = tests or _Tests(), effort or _SearchEffort()
     log_target = lambda z: problem.log_prior(z) + problem.log_likelihood(z)
     logp_batch = jax.jit(jax.vmap(log_target))
@@ -248,20 +263,21 @@ def _mcmc(problem, key, step, rungs, reference, starts, precision, max_seconds, 
     climber = _Climber(problem, log_target, logp_batch, runner, valley=effort.valley, minor_peak=effort.minor_peak)
     key_search, key_starts, key_run, key_escalated = jax.random.split(key, 4)
 
-    search, timings = None, {}
+    searching, search, timings = None, None, {}
     start = shape = fit = initial = None   # fit: the mean and covariance a fitted reference is made from
     tic = time.monotonic()
     if starts == "search":
-        now = time.time()
-        log.info("peak search begins: %d climbs (a peak reached from 1 in %.0f starting draws is then missed with probability %g), in at most %.0f s of the %.0f s allowed",
-                 effort.climbs, 1.0 / effort.smallest_peak, effort.miss_probability, effort.share * max_seconds, max_seconds)
-        search = climber.search(key_search, min(rule.wall_deadline(), now + effort.share * max_seconds), effort.climbs, effort.miss_probability, effort.limit)
-        log.info("peak search ended: %s", search.skipped or search.stopped)
-        runner.unload("climb")      # its memory is needed for what follows; reloaded if the chains' peaks are checked
+        # The first round only, for a peak to start the chains at; the other climbs follow the first answer (decision 114).
+        searching = climber.begin(key_search, effort.climbs, effort.miss_probability, effort.limit)
+        log.info("peak search begins: one climb for each of %d process%s now; the rest of the %d climbs asked for (a peak reached from 1 in %.0f starting draws is "
+                 "then missed with probability %g) follow the first answer, in the time left", len(runner), "" if len(runner) == 1 else "es", effort.climbs,
+                 1.0 / effort.smallest_peak, effort.miss_probability)
+        search = searching.go_on(rule.wall_deadline(), stop=lambda so_far: True)
+        runner.unload("climb")      # its memory is needed for what follows; reloaded when the search goes on
         if search.n_peaks:
             start, shape, fit = _starts_at_peaks(search, key_starts, R, logp_batch)
     timings["search"], tic = time.monotonic() - tic, time.monotonic()
-    if start is None:               # no search, or no climb ended at a certified peak
+    if start is None:               # no search, or no climb of the first round ended at a certified peak
         initial = _initial_points(problem, key_starts, log_target, R)
         start, shape = jnp.asarray(initial), np.ones(problem.size)
         if starts != "prior":
@@ -270,9 +286,10 @@ def _mcmc(problem, key, step, rungs, reference, starts, precision, max_seconds, 
                 shape, fit = np.maximum(np.var(pooled, axis=0), 1e-12), (np.mean(pooled, axis=0), np.cov(pooled, rowvar=False))
     timings["starts"] = time.monotonic() - tic
 
+    started_at = len(search.matter) if search is not None else 0   # the peaks that matter the chains were started at
     if rungs == "decide":
-        use_ladder = search is not None and len(search.matter) >= 2
-        reason = f"the search found {len(search.matter)} separate peaks that matter" if use_ladder else None
+        use_ladder = started_at >= 2
+        reason = f"the search found {started_at} separate peaks that matter" if use_ladder else None
     else:
         use_ladder, reason = rungs != 1, ("always (the rungs setting)" if rungs != 1 else None)
 
@@ -295,28 +312,82 @@ def _mcmc(problem, key, step, rungs, reference, starts, precision, max_seconds, 
                         climber=climber, warmup_rhat=tests.warmup_rhat, ladder_after=ladder_after, max_kept=max_kept)
 
     automatic = rungs in ("decide", "auto")
-    n_rungs = (initial_rungs if automatic else rungs) if use_ladder else 1
-    result = build(use_ladder).run(key_run, start, shape, n_rungs, automatic, max_rungs, rule,
-                                   may_escalate=rungs == "decide" and not use_ladder)
-    earlier = None
-    if isinstance(result, _Escalation):
+    spent = {"seconds": 0.0, "gradients": 0, "densities": 0}   # by chains whose draws are not in the result
+    sampler = build(use_ladder)
+    result = sampler.run(key_run, start, shape, (initial_rungs if automatic else rungs) if use_ladder else 1, automatic, max_rungs, rule,
+                         may_escalate=rungs == "decide" and not use_ladder)
+    escalated = isinstance(result, _Escalation)
+    if escalated:
         earlier, reason = result, result.reason
         scales = jnp.maximum(result.scales, 1e-12)
-        result = build(True).run(key_escalated, result.positions, scales, initial_rungs, True, max_rungs, rule)
-    d = result.diagnostics
-    if earlier is not None:
+        sampler.unload()
+        sampler = build(True)
+        result = sampler.run(key_escalated, result.positions, scales, initial_rungs, True, max_rungs, rule)
+        d = result.diagnostics
         d["warmup"] = tuple(earlier.history) + tuple(d["warmup"])
         d["timings"]["warm-up"] += earlier.cost["seconds"]
         d["gradient_evaluations"] += earlier.cost["gradients"]
         d["density_evaluations"] += earlier.cost["densities"]
-    found = search is not None and search.skipped is None
-    d |= {"hardware": hw, "processes": len(runner), "process_notes": list(runner.executor.notes), "starts": starts,
-          "starts_used": search.n_starts if search else (min(R, PATHFINDER_RUNS) if starts == "pathfinder" else 0),
-          "peaks_found": search.n_peaks if found else None, "peaks_that_matter": len(search.matter) if found else None,
-          "peak": search.points[0].tolist() if found and search.n_peaks else None,
-          "search": search.summary() if search else None, "peak_search": _search_statement(search, starts, getattr(problem, "proper", True)),
-          "ladder_used": d["rungs"] > 1, "ladder_reason": reason, "escalated": earlier is not None, "seconds": time.monotonic() - clock,
-          "timings": timings | d["timings"]}
+    d = result.diagnostics
+
+    def account() -> dict:
+        """What the run adds to the chains' own diagnostics: the hardware, the search so far and what it can vouch for, and why a ladder."""
+        found = search is not None and search.skipped is None
+        return {"hardware": hw, "processes": len(runner), "process_notes": list(runner.executor.notes), "starts": starts,
+                "starts_used": search.n_starts if search else (min(R, PATHFINDER_RUNS) if starts == "pathfinder" else 0),
+                "peaks_found": search.n_peaks if found else None, "peaks_that_matter": len(search.matter) if found else None,
+                "peak": search.points[0].tolist() if found and search.n_peaks else None,
+                "search": search.summary() if search else None, "peak_search": _search_statement(search, starts, getattr(problem, "proper", True)),
+                "ladder_used": d["rungs"] > 1, "ladder_reason": reason, "escalated": escalated, "first_answer": first,
+                "seconds": time.monotonic() - clock, "timings": timings | d["timings"]}
+
+    # The first answer is in. With the time left: the rest of the climbs asked for. Chains run without a ladder cannot weigh
+    # separate peaks, and a fitted reference covers the peaks it was fitted to; so if the climbs find more peaks that
+    # matter than the chains were started at, the chains are run again with a ladder across all of them, and the search
+    # then goes on (decision 114).
+    first, again, unweighed = None, 0, None
+    more_peaks = lambda so_far: len(so_far.matter) > max(started_at, 1) and (d["rungs"] == 1 or reference == "fitted")
+    while searching is not None and not searching.done and not rule.out_of_time():
+        if first is None:
+            first = {"status": d["status"], "converged": d["converged"], "seconds": time.monotonic() - clock, "draws_per_chain": d["draws_per_chain"],
+                     "starts": search.n_starts, "superseded": False}
+            log.info("first answer after %.0f s: %s. The peak search goes on in the time left (%d of the %d climbs asked for are made)",
+                     first["seconds"], d["status"], search.n_starts, effort.climbs)
+            if first_answer is not None:
+                going_on = f"{d['status']}; a first answer: the peak search goes on ({search.n_starts:,} of the {effort.climbs:,} climbs asked for are made)"
+                first_answer(Posterior(result.particles, result.weights, result.log_marginal_likelihood, result.method, d | account() | {"status": going_on}))
+        sampler.unload()
+        tic = time.monotonic()
+        search = searching.go_on(rule.wall_deadline(), stop=more_peaks if rungs != 1 else None)
+        runner.unload("climb")
+        timings["later search"] = timings.get("later search", 0.0) + time.monotonic() - tic
+        if not more_peaks(search):
+            break                    # the search is done, or out of time
+        unweighed = f"climbs made after the chains were run found {len(search.matter)} separate peaks that matter, where the chains were started at {started_at or 'none'}"
+        if rungs == 1 or rule.out_of_time():
+            break
+        log.info("%s: the chains are run again with a ladder across them", unweighed)
+        spent = {"seconds": spent["seconds"] + d["timings"]["warm-up"] + d["timings"]["sampling"],
+                 "gradients": spent["gradients"] + d["gradient_evaluations"], "densities": spent["densities"] + d["density_evaluations"]}
+        again, escalated, reason, unweighed, first["superseded"] = again + 1, False, unweighed, None, True
+        start, shape, fit = _starts_at_peaks(search, jax.random.fold_in(key_starts, again), R, logp_batch)
+        started_at = len(search.matter)
+        sampler = build(True)
+        result = sampler.run(jax.random.fold_in(key_escalated, again), start, shape, initial_rungs if automatic else rungs, automatic, max_rungs, rule)
+        d = result.diagnostics
+    if unweighed is not None:       # more peaks that matter than the chains were started at, and no ladder across them
+        why = "chains without a ladder cannot weigh separate peaks (use rungs='decide' or 'auto')" if rungs == 1 else "no time was left to run the chains again with a ladder across them"
+        finding = f"{unweighed}, and {why}"
+        d |= {"converged": False, "findings": d["findings"] + [finding], "stopped_by": "separate peaks seen" if rungs == 1 else "time limit",
+              "status": f"NOT CONVERGED: {finding} (before the climbs: {d['status']})"}
+    if searching is not None and not searching.done:
+        d["status"] += f"; the peak search stopped at the time limit with {search.n_starts:,} of the {effort.climbs:,} climbs asked for made"
+
+    if again:
+        timings["chains run before"] = spent["seconds"]
+        d["gradient_evaluations"] += spent["gradients"]
+        d["density_evaluations"] += spent["densities"]
+    d |= account()
     if not d["converged"]:
         warnings.warn(f"NOT CONVERGED — RESULTS ARE SUSPECT: {d['status']}", NotConvergedWarning, stacklevel=3)
     return result
@@ -701,11 +772,10 @@ class _Tests:
 
 @dataclass(frozen=True)
 class _SearchEffort:
-    """How hard the peak search looks (the settings `miss_probability`, `smallest_peak`, `search_share` and `search_limit`),
+    """How hard the peak search looks (the settings `miss_probability`, `smallest_peak` and `search_limit`),
     and what it takes for separate peaks and for peaks that matter (`valley`, `minor_peak`)."""
     miss_probability: float = MISS_PROBABILITY
     smallest_peak: float = SMALLEST_PEAK
-    share: float = SEARCH_SHARE
     limit: int = SEARCH_LIMIT
     valley: float = VALLEY
     minor_peak: float = MINOR_PEAK
@@ -751,41 +821,69 @@ class _Climber:
             return np.concatenate([np.asarray(self._draw(jax.random.split(k, SEARCH_BATCH))) for k in keys])[:n]
         return np.concatenate([np.asarray(jax.random.normal(k, (SEARCH_BATCH, self.d))) for k in keys])[:n]
 
+    def begin(self, key, climbs: int, miss_probability: float = MISS_PROBABILITY, limit: int = SEARCH_LIMIT) -> "_Searching":
+        """A search for peaks that can be made in parts (`_Searching.go_on`); nothing is climbed yet."""
+        return _Searching(self, key, climbs, miss_probability, limit)
+
     def search(self, key, deadline: float, climbs: int, miss_probability: float = MISS_PROBABILITY, limit: int = SEARCH_LIMIT) -> _Search:
-        """Climbs from starting draws, in rounds spread over the processes (each round twice the last, the one that reaches
-        `climbs` no larger than it needs to be), until `climbs` have been made and the last round found no new peak, or until
-        `deadline` (wall-clock time). How many climbs is the caller's statement of how small a peak may be missed, and how
-        often (`climbs_needed`); the time a climb takes does not decide it (decision 110, which changes decision 81). No
-        search above `limit` unknowns."""
-        began = time.monotonic()
-        if self.d > limit:
-            return _Search(0, 0, 0, np.zeros((0, self.d)), np.zeros(0), np.zeros((0, self.d, self.d)), 0.0, "skipped",
-                           f"{self.d} unknowns, more than {limit}; certifying a peak needs the full Hessian", miss_probability, self.minor_peak)
-        peaks, n_starts, n_finite, n_certified = _Peaks(self.logp_batch, self.valley), 0, 0, 0
-        n, most = len(self.runner), 64 * SEARCH_BATCH * len(self.runner)   # climbs in a round
-        while True:
-            key, k = jax.random.split(key)
-            starts = self._starting_points(k, min(n, climbs - n_starts) if n_starts < climbs else n)
-            made, x, value, certified, cov = self._climb(starts, deadline)
-            n_starts, n_finite, n_certified = n_starts + made, n_finite + int(np.isfinite(value).sum()), n_certified + int(certified.sum())
-            new = peaks.add(x[certified], value[certified], cov[certified])[1]
-            log.info("peak search: %d starts made (peaks found: %d), %.0f s", n_starts, len(peaks.values), time.monotonic() - began)
-            if time.time() > deadline:
-                stopped = f"time limit for the search reached after {n_starts:,} starts"
-                break
-            if n_starts >= climbs and new == 0:
-                stopped = f"{n_starts:,} starts made ({n_finite:,} where the density is finite; {climbs:,} asked for) and the last {made:,} found no new peak"
-                break
-            n = min(2 * n, most)
-        order = np.argsort(-np.asarray(peaks.values), kind="stable")
-        return _Search(n_starts, n_finite, n_certified, np.asarray(peaks.points).reshape(-1, self.d)[order], np.asarray(peaks.values)[order],
-                       np.asarray(peaks.covs).reshape(-1, self.d, self.d)[order], time.monotonic() - began, stopped, None, miss_probability, self.minor_peak)
+        """The whole search at once: `begin`, then rounds of climbs until it is done or `deadline` (wall-clock time)."""
+        return self.begin(key, climbs, miss_probability, limit).go_on(deadline)
 
     def count_peaks(self, points: np.ndarray, deadline: float) -> int:
         """How many separate certified peaks the climbs from these points reach."""
         _, x, value, certified, cov = self._climb(points, deadline)
         self.runner.unload("climb")
         return _Peaks(self.logp_batch, self.valley).add(x[certified], value[certified], cov[certified])[1] if certified.any() else 0
+
+
+class _Searching:
+    """A search for peaks, made in parts: rounds of climbs from starting draws, spread over the processes. The first round
+    makes one climb for each process, each later round twice the one before (the one that reaches `climbs` no larger than
+    it needs to be). The search is done once `climbs` have been made and the last round found no new peak. How many climbs
+    is the caller's statement of how small a peak may be missed, and how often (`climbs_needed`); the time a climb takes
+    does not decide it (decision 110, which changes decision 81). No search above `limit` unknowns.
+
+    The sampler makes the first round before its chains, to have a peak to start them at, and the rest after them, in the
+    time left (decision 114); the peak method makes it all at once."""
+
+    def __init__(self, climber: "_Climber", key, climbs: int, miss_probability: float, limit: int):
+        self.climber, self.key, self.climbs, self.miss_probability = climber, key, climbs, miss_probability
+        self.peaks, self.n_starts, self.n_finite, self.n_certified = _Peaks(climber.logp_batch, climber.valley), 0, 0, 0
+        self.n, self.seconds = len(climber.runner), 0.0   # climbs in the next round
+        self.skipped = (f"{climber.d} unknowns, more than {limit}; certifying a peak needs the full Hessian") if climber.d > limit else None
+        self.done, self.stopped = self.skipped is not None, "skipped" if self.skipped else "not begun"
+
+    def go_on(self, deadline: float, stop=None) -> _Search:
+        """Rounds of climbs until the search is done, or `deadline` (wall-clock time) has passed, or `stop` (a function of
+        the search so far, asked after each round) says to pause. Returns the search so far."""
+        c, most = self.climber, 64 * SEARCH_BATCH * len(self.climber.runner)
+        while not self.done:
+            began = time.monotonic()
+            self.key, k = jax.random.split(self.key)
+            starts = c._starting_points(k, self.n if not self.n_starts or self.n_starts >= self.climbs else min(self.n, self.climbs - self.n_starts))
+            made, x, value, certified, cov = c._climb(starts, deadline)
+            self.n_starts, self.n_finite, self.n_certified = self.n_starts + made, self.n_finite + int(np.isfinite(value).sum()), self.n_certified + int(certified.sum())
+            new = self.peaks.add(x[certified], value[certified], cov[certified])[1]
+            self.seconds += time.monotonic() - began
+            log.info("peak search: %d starts made (peaks found: %d), %.0f s", self.n_starts, len(self.peaks.values), self.seconds)
+            self.n = min(2 * self.n, most)
+            if self.n_starts >= self.climbs and new == 0:
+                self.done = True
+                self.stopped = f"{self.n_starts:,} starts made ({self.n_finite:,} where the density is finite; {self.climbs:,} asked for) and the last {made:,} found no new peak"
+                break
+            if time.time() > deadline:
+                self.stopped = f"time limit reached after {self.n_starts:,} of the {self.climbs:,} starts asked for"
+                break
+            self.stopped = f"paused after {self.n_starts:,} of the {self.climbs:,} starts asked for"
+            if stop is not None and stop(self.so_far()):
+                break
+        return self.so_far()
+
+    def so_far(self) -> _Search:
+        d = self.climber.d
+        order = np.argsort(-np.asarray(self.peaks.values), kind="stable")
+        return _Search(self.n_starts, self.n_finite, self.n_certified, np.asarray(self.peaks.points).reshape(-1, d)[order], np.asarray(self.peaks.values)[order],
+                       np.asarray(self.peaks.covs).reshape(-1, d, d)[order], self.seconds, self.stopped, self.skipped, self.miss_probability, self.climber.minor_peak)
 
 
 def _starts_at_peaks(search: _Search, key, n: int, logp_batch):
@@ -891,6 +989,19 @@ def _convergence(draws: np.ndarray, trips: int, n_rungs: int, precision: float, 
         unmet.append(f"{trips} round trips between the reference and the posterior (want at least {tests.round_trips * R})")
     return {"converged": not unmet, "findings": unmet, "max_rhat": float(np.max(rhat)), "min_ess": float(np.min(ess)),
             "min_tail_ess": float(np.min(tail))} | ({} if counted is None else {"counted": int(np.sum(counted))})
+
+
+def _divergence_note(broke: int, outside: int, trajectories: int) -> str | None:
+    """What a run says of the trajectories on the posterior that broke down (divergences), of which `outside` reached a point
+    where the density is not finite; None if none broke. It is a warning about the posterior's shape there, not a
+    convergence test: runs with them have been right and runs without them wrong, and sampling longer does not lower their
+    share (decision 113)."""
+    if not broke:
+        return None
+    kinds = [f"{n:,} {where}" for n, where in ((broke - outside, "where the density is finite, so the chains may not have entered part of the posterior"),
+                                               (outside, "by reaching a point where the density is not finite, as where the model has no solution, which costs "
+                                                         "work and should not bias the draws")) if n]
+    return f"{broke:,} of {trajectories:,} trajectories broke down ({broke / trajectories:.1%}): " + "; ".join(kinds)
 
 
 class _Counted:
@@ -1020,7 +1131,7 @@ class _Record:
     def __init__(self, ladder: bool, divergences: bool, limit: int | None = MAX_KEPT):
         self.ladder, self.count_divergences, self.limit = ladder, divergences, limit
         self.top, self.ell, self.index = [], [], []
-        self.stride, self.scans, self.accept_sum, self.divergences = 1, 0, 0.0, 0
+        self.stride, self.scans, self.accept_sum, self.divergences, self.outside = 1, 0, 0.0, 0, 0   # outside: the divergences that are BROKE_OUTSIDE
 
     def add(self, outs):
         for o in outs:
@@ -1033,7 +1144,8 @@ class _Record:
                 self.ell.append(np.asarray(o["ell"])[keep])
                 self.accept_sum = self.accept_sum + np.asarray(o["accept_prob"]).sum(axis=0)    # (replicas, rungs - 1)
             if self.count_divergences:
-                self.divergences += int(np.sum(np.asarray(o["divergent"])[:, :, -1]))
+                ended = np.asarray(o["divergent"])[:, :, -1].astype(int)
+                self.divergences, self.outside = self.divergences + int(np.sum(ended != HELD)), self.outside + int(np.sum(ended == BROKE_OUTSIDE))
             self.scans += top.shape[0]
         while self.limit is not None and sum(len(i) for i in self.index) > self.limit:
             self.stride *= 2
@@ -1086,9 +1198,9 @@ class _Sampler:
         return lambda z: (1.0 - beta) * log_ref(z) + jnp.where(beta > 0, beta * log_target(z), 0.0)
 
     def _move(self, key, z, beta, step_size, inv_mass, single: bool):
-        """One scan of the step rule at one rung. Returns the new position, the acceptance rate, whether the trajectory
-        diverged, and the number of gradient and density evaluations. `inv_mass` is a vector (one scale per unknown) or a
-        full matrix."""
+        """One scan of the step rule at one rung. Returns the new position, the acceptance rate, how the trajectory ended
+        (`HELD`, `BROKE_INSIDE` or `BROKE_OUTSIDE`), and the number of gradient and density evaluations. `inv_mass` is a
+        vector (one scale per unknown) or a full matrix."""
         log_density = self._tempered(beta, single)
         if self.step == "random_walk":
             factor = jnp.linalg.cholesky(inv_mass) if inv_mass.ndim == 2 else None
@@ -1103,16 +1215,19 @@ class _Sampler:
                 accept = jax.random.uniform(k_accept) < alpha
                 return (jnp.where(accept, proposal, z), jnp.where(accept, lp_new, lp)), alpha
             (z, _), alphas = jax.lax.scan(one, (z, log_density(z)), jax.random.split(key, self.random_walk_steps))
-            return z, jnp.mean(alphas), jnp.array(False), jnp.array(0), jnp.array(self.random_walk_steps + 1)
+            return z, jnp.mean(alphas), jnp.array(HELD), jnp.array(0), jnp.array(self.random_walk_steps + 1)
         state = blackjax.nuts.init(z, log_density) if self.step == "nuts" else blackjax.hmc.init(z, log_density)
         if self.step == "nuts":
             state, info = blackjax.nuts.build_kernel()(key, state, log_density, step_size, inv_mass)
+            ends = jnp.stack([info.trajectory_leftmost_state.logdensity, info.trajectory_rightmost_state.logdensity])   # a trajectory that breaks ends at the point where it broke
         else:
             k_length, key = jax.random.split(key)
             length = jax.random.randint(k_length, (), 1, self.hmc_max_steps + 1)
             state, info = blackjax.hmc.build_kernel()(key, state, log_density, step_size, inv_mass, length)
+            ends = info.proposal.logdensity
         rate = jnp.where(jnp.isnan(info.acceptance_rate), 0.0, info.acceptance_rate)
-        return state.position, rate, info.is_divergent, info.num_integration_steps + 1, jnp.array(0)
+        ended = jnp.where(info.is_divergent, jnp.where(jnp.all(jnp.isfinite(ends)), BROKE_INSIDE, BROKE_OUTSIDE), HELD)
+        return state.position, rate, ended, info.num_integration_steps + 1, jnp.array(0)
 
     # one chunk of scans, all replicas and rungs ------------------------------------------------------------------------
     def _chunk_fn(self, n_rungs: int, length: int):
@@ -1369,6 +1484,11 @@ class _Sampler:
         carry = _join_replicas([jax.tree.unflatten(treedef, state) for state in states])
         return carry, outs, done < n_scans
 
+    def unload(self):
+        """Free the memory this sampler's compiled programs take in the processes (they are loaded again if it runs again)."""
+        for name in self._out_keys:
+            self.runner.unload(name)
+
     def _peaks_among_chains(self, draws, positions, rhat: float, deadline: float):
         """How many separate peaks the chains are in, checked only when they disagree (R-hat over the window at least the
         warm-up limit) and a valley lies between their window means: then the number of certified peaks reached by climbing
@@ -1403,7 +1523,8 @@ class _Sampler:
             barrier = float(np.sum(1.0 - accept))
             if keep_ladder:
                 ladder = Ladder(np.asarray(betas), record.ratios()[:, :n], self.reference.name)
-        status = rule.status(verdict, phase, record.scans)
+        note = _divergence_note(record.divergences, record.outside, record.scans * R)
+        status = rule.status(verdict, phase, record.scans) + (f"; {note}" if note else "")
         stopped_by = ("converged" if verdict["converged"] else "fixed length" if isinstance(rule, _FixedLength)
                       else "time limit" if rule.out_of_time() else "separate peaks seen")
         return Posterior(draws.reshape(-1, d), np.full(R * n, 1.0 / (R * n)), None,
@@ -1411,6 +1532,7 @@ class _Sampler:
                          {"chains": draws, "replicas": R, "step": self.step, "rungs": n_rungs, "betas": tuple(float(b) for b in betas),
                           "reference": self.reference.name if self.reference is not None else None, "swap_acceptance": swap_acceptance,
                           "round_trips": trips if n_rungs > 1 else None, "barrier": barrier, "divergences": record.divergences,
+                          "divergences_outside": record.outside, "divergence_note": note,
                           "gradient_evaluations": cost["gradients"], "density_evaluations": cost["densities"],
                           "step_sizes": np.asarray(step_size), "mass_matrix": "full" if self.dense else "diagonal",
                           "warmup": tuple(history), "ladder": ladder, "draws_per_chain": record.scans, "draws_kept_per_chain": n,

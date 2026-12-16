@@ -38,8 +38,6 @@ together after the demonstrations are done, not before. Item 10 joins them (2026
      against 6.6 from the prior). Untested: the two-leg version, one leg from the prior and one from the fitted normal
      (Surjanovic, Syed, Bouchard-Cote and Campbell, NeurIPS 2022); a start built from the peaks the search certified.
    - **The funnel** (funnel_d10): every MCMC method wrong or out of time; the default reports not converged on both seeds.
-   - **Divergent trajectories do not count against convergence.** Plain chains on the bananas were confidently wrong with 186
-     to 450,900 of them; the sampled-shocks model has 35 to 60 in accurate runs.
    - Round trips fall well below the formula for exact moves (0 against about 46 on the 49-rung ladder). Investigated
      2026-11-27; not a defect. Mainly, trips are counted only within the 1,000 sampling scans, from a fresh start, and on a
      49-rung ladder one state needs about 4,200 scans per trip on average: with exact moves the same ladder also gives 0
@@ -50,7 +48,9 @@ together after the demonstrations are done, not before. Item 10 joins them (2026
      the theory says; what the check should compare against is for the design session.
    - **The search's limits.** No search above 200 unknowns (the certificate needs the full Hessian). On expensive models the
      10% time cap leaves it weak: 8 starts on the 103-unknown stochastic volatility model of the held-out set (could miss a peak
-     reached from 1 in 3 prior draws), 64 on the forward-looking model. Compiling is serial, in the main process.
+     reached from 1 in 3 prior draws), 64 on the forward-looking model. Compiling is serial, in the main process. Changed
+     2026-12-15 (decision 114): the cap is gone; one round of climbs is made before the chains and the rest after the first
+     answer, in all the time left.
    - **The 20-dimension narrow peak** (two_peaks_d20): beyond every method, and beyond any search from prior draws (its
      catchment holds 1 in 9 x 10^13 prior draws), as the detection limit states.
    - **SMC is dropped as a default candidate (2026-11-27).** At 2,000 particles it was confidently wrong on 13 of 34 runs
@@ -100,7 +100,8 @@ together after the demonstrations are done, not before. Item 10 joins them (2026
 5. **The initial peak search and its budget (raised 2026-11-29; to take with items 2 and 4, when optimisation and sampling
    are discussed).** The general sampler first searches for the posterior's peaks: climbs from prior draws (L-BFGS, then up
    to 20 Newton steps, each needing the full Hessian, until a peak is certified), sized to find any peak reached from 1 in
-   10,000 prior draws (about 30,000 starts), within 10% of the run's time limit, compiling included (decision 42). Found on
+   10,000 prior draws (about 30,000 starts), within 10% of the run's time limit, compiling included (decision 42; since
+   2026-12-15, decision 114, one round of climbs before the chains and the rest after the first answer, with no cap). Found on
    the housing model (58 unknowns), decisions 75 and 76:
    - Time: one Hessian takes 32 s on one CPU (37.6 s before decision 76), about 100 gradients' worth (0.32 s each), so one
      climb can take minutes; compiling the search's program, 368 s (676 s before). In an 8-hour run the search has 48 minutes,
@@ -239,7 +240,7 @@ together after the demonstrations are done, not before. Item 10 joins them (2026
    the 14 parameters of the paper's Table 3 at its means; (b) removes the 13 domestic series and fixes the Table 4 parameters
    at its means; (d) is the housing demonstration's data manifest with the sample cut at 2013Q4.
 
-9. **The sampler says nothing when its trajectories leave the region where the model can be solved (found 2026-12-01, on the
+9. **Trajectories that leave the region where the model can be solved: is there bias at the edge? (found 2026-12-01, on the
    base model; to take with items 2, 4, 5 and 6).** In every run of the base model that sampled the policy rule, about 1 draw
    in 9 to 1 in 5 was flagged as a divergence (264 of 2,400 jointly; 392 of 3,600 with the foreign block fixed; 494 of 2,400
    on the housing paper's data sheet), and the run reported "converged" with no finding. Followed in scratch, on the run with
@@ -248,10 +249,10 @@ together after the demonstrations are done, not before. Item 10 joins them (2026
    (about 1.00 one step earlier, where the model still solved). The posterior reaches that edge (5% of our draws are below
    1.04; the paper's own 5% bound is 0.99). The run of the foreign block alone, where that response is fixed, had none. A hard
    edge costs rejected trajectories and should not bias the draws, and each run passed its convergence tests; that there is no
-   bias was not checked against a second sampler, and the joint run's divergences were not followed themselves. To settle:
-   whether the sampler should tell a trajectory that left the solvable region (the density not finite) from one whose energy
-   broke down where the density is finite, and report each; what share of either is a finding; whether to check for bias at an
-   edge with a sampler that does not use trajectories.
+   bias was not checked against a second sampler, and the joint run's divergences were not followed themselves. Settled 2026-12-15 (decision
+   113): the sampler tells a trajectory that reached a point where the density is not finite from one that broke down
+   where it is finite, and a run that has either says so in its status; neither counts against convergence. Still to
+   settle: whether to check for bias at such an edge with a sampler that does not use trajectories.
 
 10. **The peak method, and climbs that step through saddles (built "for now" 2026-12-03, decision 90; for the optimisation
    discussion with items 2, 4, 5, 6 and 9).** MARTIN's equations are estimated by least squares, which is the posterior peak

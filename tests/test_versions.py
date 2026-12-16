@@ -73,7 +73,7 @@ def test_how_the_work_is_spread_is_not_part_of_a_run_s_key(tmp_path, monkeypatch
     _, dataset = flat_var_and_data()
     model, made = toy("two_variable"), []
 
-    def stand_in(problem, key, method, **options):
+    def stand_in(problem, key, method, first_answer=None, **options):
         made.append(options)
         draws = np.asarray(jax.vmap(problem.draw_prior)(jax.random.split(key, 50)))
         return Posterior(draws, np.full(50, 1 / 50), None, "stand-in", {"converged": True})
@@ -87,6 +87,53 @@ def test_how_the_work_is_spread_is_not_part_of_a_run_s_key(tmp_path, monkeypatch
     assert runs.run(model, dataset, store=tmp_path, method="mcmc").folder == first.folder      # the default too
     assert made == [{"processes": 4}]
     assert runs.run(model, dataset, store=tmp_path, method="mcmc", processes=4, replicas=8).folder != first.folder
+
+
+def test_a_first_answer_is_stored_while_the_run_goes_on_and_replaced_when_it_ends(tmp_path, monkeypatch, caplog):
+    """With a stand-in for the sampler, which hands over a first answer and then returns: the first answer is in the store,
+    marked provisional, while the run goes on, and its table is logged; the final result replaces it in the same place. The
+    reported quantities are computed once when the final draws are the first answer's, and again when they are not. A
+    provisional run left by a run that did not end answers no request."""
+    _, dataset = flat_var_and_data()
+    model, report, seen, calls = toy("two_variable"), ("response(y[a], u[b], horizons=0..4)",), [], []
+    by_draw = runs._quantities_by_draw
+    monkeypatch.setattr(runs, "_quantities_by_draw", lambda *args: calls.append(len(args[1].weights)) or by_draw(*args))
+
+    def stand_in(final_draws, ends=True):
+        def estimate(problem, key, method, first_answer, **options):
+            draws = np.asarray(jax.vmap(problem.draw_prior)(jax.random.split(key, 50)))
+            first_answer(Posterior(draws, np.full(50, 1 / 50), None, "stand-in", {"converged": True, "status": "converged; a first answer: the peak search goes on"}))
+            stored = next(r for r in map(runs.load_result, tmp_path.iterdir()) if r.summary.get("provisional"))   # the one run now going
+            seen.append((stored, runs._answers(stored, {})))
+            if not ends:
+                raise KeyboardInterrupt
+            return Posterior(draws[:final_draws], np.full(final_draws, 1 / final_draws), None, "stand-in", {"converged": True, "status": "converged"})
+        return estimate
+
+    caplog.set_level("INFO", logger="mutatis")
+    monkeypatch.setattr(runs, "estimate", stand_in(50))
+    final = runs.run(model, dataset, store=tmp_path, method="mcmc", report=report)
+    early, answers = seen[0]
+    assert early.summary["provisional"] is True and not answers and early.folder == final.folder and "a first answer" in early.summary["status"]
+    assert "provisional" not in final.summary and final.summary["status"] == "converged" and final.summary["parameters"] == early.summary["parameters"]
+    assert calls == [50] and len(list(tmp_path.iterdir())) == 1                      # the same draws: their quantities are not computed again
+    logged = next(r.getMessage() for r in caplog.records if "a first answer is stored" in r.getMessage())
+    assert logged.splitlines()[1].split() == ["parameter", "mean", "(sd)"] and len(logged.splitlines()) == 2 + len(early.summary["parameters"])
+    assert runs.run(model, dataset, store=tmp_path, method="mcmc", report=report).summary == final.summary and calls == [50]   # the final run answers
+
+    monkeypatch.setattr(runs, "estimate", stand_in(30))                              # another seed, and the first answer is superseded: computed again
+    other = runs.run(model, dataset, store=tmp_path, method="mcmc", report=report, seed=1)
+    assert calls == [50, 50, 30] and other.summary["draws"] == 30 and "provisional" not in other.summary
+
+    monkeypatch.setattr(runs, "estimate", stand_in(50, ends=False))                  # a run stopped after its first answer leaves it in the store
+    with pytest.raises(KeyboardInterrupt):
+        runs.run(model, dataset, store=tmp_path, method="mcmc", report=report, seed=2)
+    left = seen[-1][0].folder
+    assert runs.load_result(left).summary["provisional"] is True
+    monkeypatch.setattr(runs, "estimate", stand_in(50))
+    again = runs.run(model, dataset, store=tmp_path, method="mcmc", report=report, seed=2)   # which does not answer: the run is made again
+    assert again.folder == left and "provisional" not in again.summary
+    assert any("the stored run is the first answer of a run that did not end" in r.getMessage() for r in caplog.records)
 
 
 def test_storing_a_run_computes_its_quantities_once(tmp_path, monkeypatch):
@@ -202,11 +249,11 @@ def test_a_run_s_settings_are_its_method_s_and_do_not_change_unnoticed():
         "route": "read_off", "start": "data", "method": "mcmc", "step": "nuts", "rungs": "decide", "reference": "auto", "replicas": "auto", "starts": "search",
         "precision": 0.05, "max_seconds": 60.0, "initial_rungs": 8, "max_rungs": 64, "hmc_max_steps": 10, "random_walk_steps": 10, "target_acceptance": None,
         "dense_limit": 200, "processes": "auto", "rhat": 1.01, "tail_ess": 400, "round_trips": 2, "miss_probability": 0.05, "smallest_peak": 0.01,
-        "search_share": 0.1, "search_limit": 200, "valley": 2.0, "minor_peak": 1e-4, "warmup_rhat": 1.05, "ladder_after": 1000, "max_kept": 50000,
+        "search_limit": 200, "valley": 2.0, "minor_peak": 1e-4, "warmup_rhat": 1.05, "ladder_after": 1000, "max_kept": 50000,
         "report": ["y[a]"]}
     assert settings("peak") == {"n_draws": 2000, "max_seconds": 600.0, "processes": 1, "miss_probability": 0.05, "smallest_peak": 0.01, "search_limit": 200, "valley": 2.0, "minor_peak": 1e-4}
     assert settings("exact_regression") == {"n_draws": 4000, "report": (), "max_tries": 10_000}
-    assert HOOKS == ("counted",) and not set(HOOKS) & set(settings("mcmc"))
+    assert HOOKS == ("counted", "first_answer") and not set(HOOKS) & set(settings("mcmc"))
 
 
 def test_a_setting_the_method_does_not_have_is_an_error(tmp_path, capsys):

@@ -20,7 +20,7 @@ from mutatis.infer.evidence import evidence
 from mutatis.infer.mcmc import (CALL_SECONDS, CHUNK, MAX_WINDOW, SHAPE_DRAWS_PER_UNKNOWN, MCMCError, NotConvergedWarning, Reference,
                                 _call_sizes, _Climber, _climb_one, _convergence, _Counted, _FixedLength, _group_peaks, _plan, _Record, _respace,
                                 _Runner, _Sampler, _Search, _search_statement, _starts_at_peaks, _UntilConverged, _window_shape, _windows,
-                                _Tests, climbs_needed, hardware, mcmc, split_rhat)
+                                _Tests, climbs_needed, hardware, mcmc, split_rhat, BROKE_INSIDE, BROKE_OUTSIDE, HELD, _divergence_note)
 from mutatis.numerics.parallel import Local, compile_program
 from mutatis.infer.problem import build_problem
 from mutatis.infer.posterior import SettingError
@@ -99,6 +99,51 @@ def test_kept_draws_are_thinned_past_the_limit_and_totals_count_every_scan():
     assert all(np.all(i % 4 == 0) for i in record.index)
     assert record.divergences == 300 * 4                   # counted at the posterior rung over every scan, kept or not
     np.testing.assert_allclose(record.swap_acceptance(), [0.5, 0.5])
+
+
+def test_trajectories_that_break_down_are_told_apart_by_where():
+    """A trajectory that breaks down (a divergence) either stays where the density is finite, or reaches a point where it is
+    not. A target with no density below zero gives only the second kind, a funnel (finite everywhere, too sharply curved for
+    the step) only the first, and a normal target neither; for the two step rules that follow trajectories."""
+    edge = lambda z: jnp.where(z[0] > 0, jax.scipy.stats.norm.logpdf(z[0], 0.2, 1.0), -jnp.inf) + jnp.sum(jax.scipy.stats.norm.logpdf(z[1:]))
+    funnel = lambda z: jax.scipy.stats.norm.logpdf(z[0], 0.0, 3.0) + jnp.sum(jax.scipy.stats.norm.logpdf(z[1:], 0.0, jnp.exp(z[0] / 2)))
+    normal = lambda z: jnp.sum(jax.scipy.stats.norm.logpdf(z))
+    keys = jax.random.split(jax.random.key(0), 500)
+    for step in ("nuts", "hmc"):
+        ended = {}
+        for name, log_target, start in (("edge", edge, jnp.array([0.5, 0.0, 0.0])), ("funnel", funnel, jnp.array([-3.0, 0.0, 0.0, 0.0])), ("normal", normal, jnp.zeros(3))):
+            sampler = _Sampler(len(start), step, None, None, log_target, 0.8, 10, 10)
+            move = jax.jit(jax.vmap(lambda k: sampler._move(k, start, 1.0, 0.5, jnp.ones(len(start)), True)[2]))
+            ended[name] = np.bincount(np.asarray(move(keys)), minlength=3)
+        assert ended["edge"][BROKE_OUTSIDE] > 100 and ended["edge"][BROKE_INSIDE] == 0, (step, ended)
+        assert ended["funnel"][BROKE_INSIDE] > 20 and ended["funnel"][BROKE_OUTSIDE] <= 5, (step, ended)   # a few may overflow to a density that is not finite
+        assert ended["normal"][HELD] == 500, (step, ended)
+    record = _Record(ladder=False, divergences=True)
+    record.add([{"top": np.zeros((5, 2, 1)), "divergent": np.array([[[HELD], [BROKE_INSIDE]], [[BROKE_OUTSIDE], [BROKE_OUTSIDE]], [[HELD], [HELD]], [[HELD], [HELD]], [[BROKE_INSIDE], [HELD]]])}])
+    assert (record.divergences, record.outside) == (4, 2)
+
+
+def test_a_run_says_how_many_trajectories_broke_down_and_stays_converged():
+    """The note, and a run on a target with no density below zero: its chains meet the edge, so trajectories break down by
+    leaving it, the run says so in its status, and it converges all the same with the right mean (divergences are a warning,
+    not a convergence test; decision 113)."""
+    assert _divergence_note(0, 0, 2400) is None
+    assert _divergence_note(264, 0, 2400) == ("264 of 2,400 trajectories broke down (11.0%): 264 where the density is finite, so the chains may not have entered "
+                                              "part of the posterior")
+    assert _divergence_note(264, 260, 2400) == ("264 of 2,400 trajectories broke down (11.0%): 4 where the density is finite, so the chains may not have entered part "
+                                                "of the posterior; 260 by reaching a point where the density is not finite, as where the model has no solution, which "
+                                                "costs work and should not bias the draws")
+    target = _Truncated()
+    posterior = mcmc(target, jax.random.key(0), replicas=4, processes=1, max_seconds=300.0, **PLAIN_CHAINS)
+    d = posterior.diagnostics
+    assert d["converged"] and d["findings"] == [] and d["divergences"] > 0 and d["divergences_outside"] == d["divergences"]
+    assert d["status"].startswith("converged after") and d["status"].endswith(d["divergence_note"]) and "178 by reaching a point where the density is not finite" in d["divergence_note"]
+    _, mean, sd = target.exact()
+    assert abs(posterior.mean()[0] - mean) < 5 * sd / np.sqrt(d["min_ess"])
+    handed = []   # no search, so nothing follows the chains: there is no first answer apart from the answer
+    clean = mcmc(_normal_target(), jax.random.key(0), replicas=4, processes=1, max_seconds=300.0, first_answer=handed.append, **PLAIN_CHAINS).diagnostics
+    assert not handed and clean["first_answer"] is None
+    assert clean["divergences"] == 0 and clean["divergence_note"] is None and clean["status"].startswith("converged after") and "broke down" not in clean["status"]
 
 
 def test_convergence_is_judged_on_the_counted_draws():
@@ -377,6 +422,24 @@ def test_search_stops_at_its_time_limit(caplog):
     assert [r.getMessage().split(",")[0] for r in caplog.records] == ["peak search: 1 starts made (peaks found: 1)"]   # each round of climbs is reported as it ends
 
 
+def test_a_search_can_be_made_in_parts():
+    """The sampler makes the first round of climbs (one for each process) before its chains and the rest after them
+    (decision 114). Made in parts, a search makes the same climbs and finds the same peaks as made at once."""
+    two = TwoPeaks()
+    searching = _climber(two).begin(jax.random.key(0), 29)
+    first = searching.go_on(float("inf"), stop=lambda so_far: True)
+    assert first.n_starts == 1 and first.n_peaks == 1 and not searching.done and first.stopped == "paused after 1 of the 29 starts asked for"
+    paused = searching.go_on(float("inf"), stop=lambda so_far: so_far.n_peaks == 2)   # pauses once it has what the caller is waiting for
+    assert paused.n_peaks == 2 and paused.n_starts < 29 and not searching.done
+    whole, at_once = searching.go_on(float("inf")), _climber(two).search(jax.random.key(0), float("inf"), 29)
+    assert searching.done and whole.n_starts == at_once.n_starts == 29 and "29 asked for" in whole.stopped
+    np.testing.assert_array_equal(whole.points, at_once.points)
+    np.testing.assert_array_equal(whole.values, at_once.values)
+    assert searching.go_on(float("inf")).n_starts == 29        # done: no more climbs
+    skipped = _climber(_normal_target(d=5)).begin(jax.random.key(0), 29, limit=4)
+    assert skipped.done and skipped.go_on(float("inf")).skipped.startswith("5 unknowns, more than 4")
+
+
 def test_a_search_makes_the_climbs_asked_for_whatever_they_find():
     """The climbs asked for are starting draws, wherever they land: half of this target's prior draws have no finite density,
     and count all the same (the statement the search makes is about starting draws)."""
@@ -626,11 +689,19 @@ def test_chains_sample_until_the_counted_draws_pass_the_tests():
 
 @pytest.mark.medium
 def test_the_default_on_one_peak_starts_there_and_runs_plain_chains_with_a_full_mass_matrix():
-    target = _normal_target(d=10)
-    posterior = mcmc(target, jax.random.key(0), processes=1)
+    target, handed = _normal_target(d=10), []
+    posterior = mcmc(target, jax.random.key(0), processes=1, first_answer=handed.append)
     d = posterior.diagnostics
     assert d["converged"] and d["rungs"] == 1 and d["peaks_found"] == 1 and d["peaks_that_matter"] == 1 and d["ladder_reason"] is None, d["status"]
+    # the first answer is handed over once, when it is in: the draws returned in the end, with the one climb then made behind them
+    assert len(handed) == 1 and np.array_equal(handed[0].particles, posterior.particles) and handed[0].diagnostics["starts_used"] == 1
+    assert handed[0].diagnostics["status"] == "converged after 300 draws per chain; a first answer: the peak search goes on (1 of the 299 climbs asked for are made)"
+    assert handed[0].diagnostics["peak_search"].startswith("searched 1 starts (1 peak found)") and handed[0].diagnostics["converged"]
     assert d["mass_matrix"] == "full" and d["starts_used"] == climbs_needed(0.05, 0.01) and d["peak_search"].startswith("searched")
+    # one climb before the chains (one process), the other 298 after the first answer, which stands
+    first = d["first_answer"]
+    assert first["starts"] == 1 and first["converged"] and not first["superseded"] and first["seconds"] < d["seconds"] and d["timings"]["later search"] > 0
+    assert d["status"] == first["status"] and "298" not in d["search"]["stopped"] and "299 asked for" in d["search"]["stopped"]
     # started in the posterior with its covariance as the shape: short trajectories from the first scan, and warm-up over
     # after the first window, two slow ones and the last
     rates = [w["gradients"] / (d["replicas"] * w["scans"]) for w in d["warmup"]]
@@ -652,17 +723,79 @@ def test_ladder_on_a_normal_target(step):
 @pytest.mark.medium
 @pytest.mark.parametrize("rungs", ["auto", "decide"])   # always a ladder, and the default: one only where the search finds peaks
 def test_finds_two_separated_peaks_and_weighs_them(rungs):
-    target = TwoPeaks()
-    posterior = mcmc(target, jax.random.key(0), rungs=rungs, processes=1)
+    target, handed = TwoPeaks(), []
+    posterior = mcmc(target, jax.random.key(0), rungs=rungs, processes=1, first_answer=handed.append)
     d = posterior.diagnostics
     assert d["converged"] and d["peaks_found"] == 2 and d["rungs"] > 1, d["status"]
+    sides = lambda p: {bool(s) for s in np.unique(p.particles[:, 0] > 0)}
+    assert len(handed) == 1 and sides(posterior) == {False, True} and len(sides(handed[0])) == (1 if rungs == "decide" else 2)   # the default's first answer is in one peak
     assert rungs == "auto" or "peaks" in d["ladder_reason"], d["ladder_reason"]
+    # One process, so one climb before the chains: it finds one peak. The default's first answer (chains without a ladder, in
+    # that peak) is superseded once the later climbs find the other; a ladder to the prior from the start needs no second run.
+    first = d["first_answer"]
+    assert first["starts"] == 1 and first["converged"] and first["superseded"] == (rungs == "decide")
+    assert rungs == "auto" or (d["ladder_reason"].startswith("climbs made after the chains were run found 2 separate peaks that matter") and d["timings"]["chains run before"] > 0)
     upper = np.mean(posterior.particles[:, 0] > 0)
     # the weight's Monte Carlo error: sd of the indicator (0.46) over the square root of the effective sample size
     assert abs(upper - 0.7) < 5 * 0.46 / np.sqrt(d["min_ess"]), (upper, d["min_ess"])
     exact = float(ss.norm.logpdf(3.0, 0.0, np.sqrt(25.0 + 0.09)))
     result = evidence(target, posterior, jax.random.key(1))
     assert abs(result.log_value - exact) < max(4 * result.standard_error, 0.05), (result, exact)
+
+
+class _FlatTwoPeaks(TwoPeaks):
+    """TwoPeaks with a flat prior: improper, so a ladder ends at a reference fitted to the peaks found. The weights stay 0.3 and 0.7."""
+
+    proper = False
+
+    def log_prior(self, z):
+        return jnp.zeros(())
+
+
+@pytest.mark.medium
+def test_a_peak_found_after_the_first_answer_gets_a_ladder_fitted_to_both():
+    posterior = mcmc(_FlatTwoPeaks(), jax.random.key(0), processes=1)
+    d = posterior.diagnostics
+    assert d["converged"] and d["reference"] == "fitted" and d["rungs"] > 1 and d["first_answer"]["superseded"] and d["peaks_that_matter"] == 2, d["status"]
+    upper = np.mean(posterior.particles[:, 0] > 0)
+    assert abs(upper - 0.7) < 5 * 0.46 / np.sqrt(d["min_ess"]), (upper, d["min_ess"])
+
+
+@pytest.mark.medium
+def test_several_processes_find_both_peaks_before_the_chains_and_the_ladder_is_there_from_the_start():
+    posterior = mcmc(TwoPeaks(), jax.random.key(0), processes=4)
+    d = posterior.diagnostics
+    assert d["converged"] and d["first_answer"]["starts"] == 4 and not d["first_answer"]["superseded"], d["status"]
+    assert d["ladder_reason"] == "the search found 2 separate peaks that matter" and d["starts_used"] == climbs_needed(0.05, 0.01)
+    upper = np.mean(posterior.particles[:, 0] > 0)
+    assert abs(upper - 0.7) < 5 * 0.46 / np.sqrt(d["min_ess"]), (upper, d["min_ess"])
+
+
+@pytest.mark.medium
+def test_chains_without_a_ladder_are_not_converged_once_later_climbs_find_a_second_peak():
+    """With the ladder ruled out by the caller, chains started at the one peak the first climb found pass their tests there;
+    the later climbs find the other peak, and the run must then say it is not converged."""
+    with pytest.warns(NotConvergedWarning, match="climbs made after the chains were run found 2 separate peaks that matter"):
+        posterior = mcmc(TwoPeaks(), jax.random.key(0), rungs=1, processes=1)
+    d = posterior.diagnostics
+    assert not d["converged"] and d["first_answer"]["converged"] and d["stopped_by"] == "separate peaks seen" and d["rungs"] == 1
+    assert "chains without a ladder cannot weigh separate peaks" in d["findings"][-1] and d["status"].startswith("NOT CONVERGED: climbs made after")
+
+
+@pytest.mark.medium
+def test_time_running_out_during_the_later_climbs_leaves_the_converged_answer_and_says_so():
+    """Three million climbs are asked for (a peak reached from 1 in a million starting draws) and a minute allowed: the chains
+    converge in the first seconds, the climbs take the rest of the minute, and the result is the converged draws with a
+    weaker statement about peaks."""
+    target = _normal_target(d=10)
+    posterior = mcmc(target, jax.random.key(0), processes=1, smallest_peak=1e-6, max_seconds=60.0)
+    d = posterior.diagnostics
+    made = d["starts_used"]
+    assert d["converged"] and d["stopped_by"] == "converged" and d["first_answer"]["converged"] and 1 < made < climbs_needed(0.05, 1e-6), d["status"]
+    assert d["status"].endswith(f"the peak search stopped at the time limit with {made:,} of the 2,995,731 climbs asked for made")
+    assert "time limit reached" in d["search"]["stopped"] and f"searched {made:,} starts" in d["peak_search"]
+    assert 55 < d["seconds"] < 75
+    _assert_matches_normal(posterior, target)
 
 
 @pytest.mark.medium

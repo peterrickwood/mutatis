@@ -1649,3 +1649,75 @@ between 0 and 1, which nothing checked. Not changed: errors that are not about a
 to the problem, a search that finds no peak) keep their own types and still end the command with a traceback.
 Alternative: catch every error of the sampler on the command line; not taken, because an error from inside a run that
 has gone wrong needs its traceback.
+
+**113. Trajectories that break down are a warning a run states, told apart by where they broke, and not a convergence
+test (2026-12-15; decided by Peter; settles the divergence point of parked item 2 and most of parked item 9).** A
+divergence is a trajectory whose simulation breaks down. Before: the sampler counted them and did nothing else, so a
+run with thousands could say "converged" with no remark. Considered: counting them against convergence, as Stan's
+practice of distrusting any run with one suggests. Not taken, on the recorded benchmark runs that have a count (428
+records in the short and held-out suites, some of them the same run in two suites): of 58 confidently wrong, 37 had
+none; accurate runs had up to 6.3% of their trajectories break down; on the strongly curved banana one seed was
+accurate at 3.3% and another confidently wrong at 1.9%; and every accurate run of the hidden-level model with sampled
+shocks had some (0.1 to 0.9%). So they mark a posterior with a difficult shape and do not say the answer is wrong. A
+test on them would also be one that more sampling cannot meet: their share does not fall as a run goes on, so a run
+that failed it would only use up its time limit. What is done instead: a run that has any says so at the end of its
+status, with their number and share, and the stored summary and the inspector carry that sentence. The count is split
+in two (`divergences_outside` beside `divergences`): trajectories that reached a point where the density is not finite,
+as where a model has no solution, and trajectories that broke down where it is finite. The first kind is a rejection
+at an edge of the posterior, which costs work and in theory does not bias the draws; the second is the one that can
+mean chains did not enter part of the posterior. They are told apart by the density at the ends of the trajectory,
+which the sampler library returns (a trajectory that breaks ends where it broke); checked on a target with no density
+below zero (every broken trajectory of the first kind) and on a funnel (every one of the second, bar the odd overflow
+under the fixed-length step rule). No setting was added. Not done: the check proposed in parked item 9, that draws at
+such an edge agree with those of a sampler that does not follow trajectories. Not fixed by this: the confidently wrong
+banana runs, which divergences cannot catch; that is the stopping rule's question (parked item 2).
+
+**114. A first answer as soon as possible, then what gives confidence in it, in the time left; the time limit is the
+effort, and `search_share` is removed (2026-12-15; decided by Peter; changes the order of work of decisions 80 to 82
+and 110).** Before: the whole peak search ran first, in at most a tenth of the time limit (`search_share`), and only
+then the chains. On the housing model that tenth bought 44 of the 299 climbs asked for, while most of the eight hours
+went unused by the search; and a run stopped by its time limit during the search or warm-up had nothing to show.
+Considered and not taken: an "effort" setting (low, medium, high) moving the precision, the convergence limits and the
+search together. It would have added nothing a caller cannot set, and its low level would have said "converged" by a
+weaker standard. Peter's design instead: the caller gives a time limit, and the sampler races to a converged answer
+and then spends what is left on confidence. As built: (1) before the chains, the first round of the search only, one
+climb for each process, which costs about one climb of time; (2) if those climbs already show two or more peaks that
+matter, a ladder from the start, as before; otherwise chains started at the best peak, run to the usual convergence
+standard (one standard: the first answer is not judged by a looser one); (3) then the rest of the climbs asked for
+(`miss_probability`, `smallest_peak`), until they are made and a round finds no new peak, or the time runs out; (4) if
+they find more peaks that matter than the chains were started at, and the chains had no ladder (or a ladder whose
+reference was fitted to the peaks known then), the chains are run again with a ladder across all the peaks, started
+as it would have been had the search found them first, and the search then goes on. The search pauses for that as
+soon as the extra peak is found, so the ladder gets the time, not the remaining climbs. The first chains' draws are
+not used in that case: chains in separate peaks cannot be pooled, since nothing says how much weight each peak has
+(weighting them by the normal approximation at each peak was considered and not built: that approximation is rough,
+and the case has not occurred in any stored run, all 14 of which have one peak that matters). In every other case
+nothing is thrown away. A ladder to the prior stands whatever is found later. With the ladder ruled out (`rungs=1`), or
+with no time left for one, a later peak that matters makes the run not converged, and its status says why. If the time
+runs out during the later climbs, the result is the converged draws with the peak statement the climbs made can give,
+and the status says the search stopped short. `first_answer` in the diagnostics records when the first answer came,
+with how many climbs behind it, and whether it was superseded; it is logged when it comes, and shown and stored
+(decision 115). The search is one mechanism made in parts
+(`_Searching`), the same climbs from the same seed whether made at once (the peak method) or in parts. `search_share`
+is gone from the settings and so from the run key. Where no climb of the first round ends at a certified peak the
+chains start from Pathfinder, as before; with one process that is one climb, so it happens more often than when the
+whole search came first. Measured on toys (one process): a normal target in 10 unknowns gives its first answer at 11
+s and is done at 11 s; two peaks under the default give a first answer at 7 s, in one peak, which the later climbs
+supersede, and the ladder's answer at 30 s (weights 0.68 and 0.32 against 0.7 and 0.3); with 4 processes the first
+round finds both peaks and the ladder is there from the start.
+
+**115. The first answer is shown and stored while the run goes on (2026-12-15; decided by Peter: "do both").** After
+decision 114 a run logged that its first answer was in, with no numbers: the sampler holds draws of the transformed
+unknowns, and what turns draws into named estimates is the layer that stores a run. On the housing model that would
+have meant a converged answer in hand for five hours with nothing to read. Now the sampler takes a function,
+`first_answer`, and hands it the first answer as a posterior like the one it returns, whose status says the peak
+search goes on. `estimate()` passes it through, and where the specification has restrictions it hands on the draws
+that meet them, as for the result. `run()` supplies the function: it stores the first answer in the run's own folder,
+with `provisional` in its summary, and logs each parameter's mean and standard deviation; the inspector shows the run
+with a note that it is a first answer. The final result is stored over it. This changes the run store's contract in
+one way: a stored run may be provisional. Such a run answers no request (a run stopped after its first answer is made
+again, not taken for finished). The reported quantities are computed once when the final draws are the first
+answer's, which they are unless a later peak superseded it. Not done: a first answer for a model estimated in
+independent parts, or with ranges over a rotation; each would need its own way of putting a whole answer together
+early, and neither is a case where a run is long. Alternative: keep a stopped run's first answer as its result; not
+taken, because nothing would then distinguish it from a run that ended.

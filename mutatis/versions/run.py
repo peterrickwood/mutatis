@@ -13,6 +13,10 @@ other (decision 109). Its folder holds:
     data.npz        the data it was estimated on, exactly (dates, series names, values)
     summary.json    per-parameter posterior summaries, and the log marginal likelihood when defined
     quantities.npz  the draws (or, for ranges, the bounds) of each reported quantity
+
+A run by the general sampler is stored twice (decision 115): first when its first answer is in, marked `provisional` in its
+summary, while the sampler goes on with what gives confidence in it; then, in the same place, when it ends. A provisional
+run left behind by a run that was stopped answers no request: it is run again and replaced.
 """
 
 import hashlib
@@ -72,6 +76,8 @@ def _answers(stored: "Result", settings: dict) -> bool:
     """Whether a stored run answers a request with these settings (the same in everything but the time allowed): it does
     unless it stopped short of its convergence tests and the request allows more time than it had."""
     had = stored.run["settings"]
+    if stored.summary.get("provisional"):   # the first answer of a run that did not end
+        return False
     return stored.summary.get("converged") is not False or all(settings[k] <= had.get(k, settings[k]) for k in BUDGET if k in settings)
 
 
@@ -85,7 +91,8 @@ def summarise(problem, posterior: Posterior, key, report=(), by_draw: dict | Non
                 for label, value in zip(_element_labels(name, info.axes, problem.system.sets), np.asarray(at_peak[name]).reshape(-1)):
                     summary["parameters"][label]["peak"] = float(value)
     summary["quantities"] = _summarise_quantities(problem, posterior, key, report, by_draw)
-    for name in ("plausibility", "max_rhat", "min_ess", "divergences", "round_trips", "converged", "status", "findings", "peak_search"):
+    for name in ("plausibility", "max_rhat", "min_ess", "divergences", "divergences_outside", "divergence_note", "round_trips", "converged", "status", "findings",
+                 "peak_search"):
         if name in posterior.diagnostics:
             summary[name] = posterior.diagnostics[name]
     return summary
@@ -255,21 +262,37 @@ def run(model: Model, dataset: Dataset, store: str | Path = "results", edits: li
         if _answers(stored, settings):
             log.info("run %s (%s): already in the store", folder.name, edited.name)
             return stored
-        log.info("run %s (%s): the stored run did not converge in the time it had, and more is allowed now", folder.name, edited.name)
+        log.info("run %s (%s): %s", folder.name, edited.name, "the stored run is the first answer of a run that did not end" if stored.summary.get("provisional")
+                 else "the stored run did not converge in the time it had, and more is allowed now")
     log.info("run %s (%s): estimating by %s", folder.name, edited.name, method)
-    posterior = estimate(problem, jax.random.split(jax.random.key(seed))[0], method=method, **options)
-    result = save_result(folder, model, edits, dataset, problem, posterior, settings, seed, report)
+    early = {}   # the first answer's draws and its reported quantities, which the final result uses again if its draws are the same
+
+    def first_answer(posterior: Posterior):
+        early["particles"], early["by_draw"] = posterior.particles, _reported_draws(problem, posterior, _summary_key(seed), report)
+        first = save_result(folder, model, edits, dataset, problem, posterior, settings, seed, report, provisional=True, by_draw=early["by_draw"])
+        log.info("run %s (%s): a first answer is stored, and the run goes on; %s\n%s", folder.name, edited.name, first.summary.get("status"), table(first))
+
+    posterior = estimate(problem, jax.random.split(jax.random.key(seed))[0], method=method, first_answer=first_answer, **options)
+    same = "particles" in early and np.array_equal(early["particles"], posterior.particles)
+    result = save_result(folder, model, edits, dataset, problem, posterior, settings, seed, report, by_draw=early["by_draw"] if same else None)
     log.info("run %s (%s): stored%s", folder.name, edited.name, f"; {result.summary['status']}" if "status" in result.summary else "")
     return result
 
 
+def _summary_key(seed: int):
+    return jax.random.split(jax.random.key(seed))[1]
+
+
 def save_result(folder: str | Path, model: Model, edits: list[Edit] | tuple[Edit, ...], dataset: Dataset, problem, posterior: Posterior, settings: dict, seed: int,
-                report: tuple[str, ...] = ()) -> Result:
-    """Store a posterior for the problem built from `model` with `edits` applied, on `dataset`: the files listed at the top."""
+                report: tuple[str, ...] = (), provisional: bool = False, by_draw: dict | None = None) -> Result:
+    """Store a posterior for the problem built from `model` with `edits` applied, on `dataset`: the files listed at the top.
+    `provisional`: it is the first answer of a run that goes on, and its summary says so. `by_draw`: the reported quantities'
+    draws (`_reported_draws` with `_summary_key(seed)`), if the caller has them already."""
     folder = Path(folder)
-    key_summary = jax.random.split(jax.random.key(seed))[1]
-    by_draw = _reported_draws(problem, posterior, key_summary, report)   # computed once, for the summary and for the file of draws
-    summary = summarise(problem, posterior, key_summary, report, by_draw)
+    key_summary = _summary_key(seed)
+    if by_draw is None:
+        by_draw = _reported_draws(problem, posterior, key_summary, report)   # computed once, for the summary and for the file of draws
+    summary = summarise(problem, posterior, key_summary, report, by_draw) | ({"provisional": True} if provisional else {})
     edited = apply_edits(model, edits)
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "spec.yaml").write_text(dump_model(edited))
@@ -412,6 +435,11 @@ def compare(a: Result, b: Result) -> str:
     else:
         lines.append("Log marginal likelihood: not defined for at least one run (an improper prior).")
     return "\n".join(lines)
+
+
+def table(result: Result) -> str:
+    """A run's parameters as plain text, one a line: the posterior mean and standard deviation."""
+    return "\n".join([f"{'parameter':<28} {'mean (sd)':>22}"] + [f"{name:<28} {_cell(entry):>22}" for name, entry in result.summary["parameters"].items()])
 
 
 def _cell(entry) -> str:
