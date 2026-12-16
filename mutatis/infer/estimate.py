@@ -26,7 +26,7 @@ import numpy as np
 from mutatis import _jax_config  # noqa: F401
 from mutatis.infer.mcmc import mcmc, peak
 from mutatis.infer.posterior import Posterior, SettingError
-from mutatis.infer.regression import NotApplicable, regression_posterior
+from mutatis.infer.regression import NotApplicable, regression_form, regression_posterior
 from mutatis.dist.domains import Orthogonal
 from mutatis.infer.restricted import rotation_apart
 from mutatis.numerics.batching import in_batches
@@ -37,7 +37,27 @@ SAMPLERS = {"mcmc": mcmc, "exact_regression": regression_posterior, "peak": peak
 
 
 def choose_method(problem) -> str:
-    return "exact_regression" if not problem.proper else "mcmc"
+    """The method used when none is named: the general sampler where every prior is proper, otherwise the exact regression
+    formula; but the general sampler too for a model the formula does not cover whose only unknown without a prior is a
+    rotation it can deal with apart (`rotation_apart`: ranges)."""
+    if problem.proper:
+        return "mcmc"
+    if _rotation_is_apart(problem):
+        try:
+            regression_form(problem)
+        except NotApplicable:
+            return "mcmc"
+    return "exact_regression"
+
+
+def takes(problem, method: str) -> tuple[set, list]:
+    """The settings `method` (a name in `SAMPLERS`) takes for `problem`, and the functions they go to: the method's own, and
+    beside a sampler those of the step that deals with a rotation apart, where the problem has one."""
+    taken, takers = set(settings(method)), [SAMPLERS[method]]
+    if method != "exact_regression" and _rotation_is_apart(problem):
+        taken |= set(inspect.signature(rotation_apart).parameters) - {"problem", "key", "sampler", "options"}
+        takers.append(rotation_apart)
+    return taken, takers
 
 
 def _together(problem, parts, posteriors, key) -> Posterior:
@@ -160,10 +180,7 @@ def estimate(problem, key, method: str = "auto", first_answer=None, **options) -
     chosen = choose_method(problem) if method == "auto" else method
     if chosen not in SAMPLERS:
         raise ValueError(f"unknown method {chosen!r}: use auto or one of {', '.join(SAMPLERS)}")
-    taken, takers = set(settings(chosen)), [SAMPLERS[chosen]]
-    if chosen != "exact_regression" and _rotation_is_apart(problem):   # the rotation step's own settings, beside the sampler's
-        taken |= set(inspect.signature(rotation_apart).parameters) - {"problem", "key", "sampler", "options"}
-        takers.append(rotation_apart)
+    taken, takers = takes(problem, chosen)
     if set(options) - taken:
         raise SettingError(f"the method {chosen} has no setting {', '.join(sorted(set(options) - taken))}; its settings are {', '.join(sorted(taken))}")
     _check_types(chosen, takers, options)
@@ -175,9 +192,9 @@ def estimate(problem, key, method: str = "auto", first_answer=None, **options) -
         try:
             return regression_posterior(problem, key, **options)
         except NotApplicable as reason:
-            if method == "auto" and _rotation_is_apart(problem):
-                return rotation_apart(problem, key, mcmc, **options)
-            raise NotApplicable(f"with improper priors the method chosen automatically is the exact regression formula, which does not apply here: {reason}. "
+            if problem.proper:   # then the formula was asked for by name
+                raise NotApplicable(f"the exact regression formula does not apply here: {reason}") from None
+            raise NotApplicable(f"the exact regression formula, which is the automatic choice where a prior is improper, does not apply here: {reason}. "
                                 "The methods peak and mcmc take improper priors; ask for one by name") from None
     if _rotation_is_apart(problem):
         return rotation_apart(problem, key, SAMPLERS[chosen], **options)

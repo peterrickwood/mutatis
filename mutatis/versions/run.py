@@ -30,7 +30,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mutatis import _jax_config  # noqa: F401
-from mutatis.infer.estimate import choose_method, estimate
+from mutatis.infer.estimate import choose_method, estimate, takes
 from mutatis.infer.estimate import settings as method_settings
 from mutatis.infer.intervals import bootstrap_standard_errors, robust_credible_interval, shortest_centred_interval
 from mutatis.infer.posterior import Posterior
@@ -253,8 +253,8 @@ def run(model: Model, dataset: Dataset, store: str | Path = "results", edits: li
     edited = apply_edits(model, edits)
     problem = prepare(edited, dataset, route=route)
     method = choose_method(problem) if method == "auto" else method
-    if method == "exact_regression":
-        options = {**options, "report": tuple(report)}  # ranges are computed draw by draw, so the sampler needs the report
+    if "report" in takes(problem, method)[0]:
+        options = {**options, "report": tuple(report)}  # ranges are computed draw by draw, so whatever computes them needs the report
     settings = _settings(problem, method, options, report)
     folder = Path(store) / run_key(edited, dataset, settings, seed)
     if (folder / "summary.json").exists():

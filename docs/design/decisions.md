@@ -1746,3 +1746,16 @@ convergence and its reported quantities. Not fixed, found on the way and older t
 named, `run()` passes the report to the exact formula only, and ranges of nothing fail with an index error; with the
 automatic choice, `run()` names the exact formula itself, so `estimate()` does not fall back to the sampler. And the
 exact formula named for a model with proper priors refuses with a message about improper priors.
+
+**117. Three faults around the rotation's route, found with decision 116, fixed (2026-12-16; decided by Peter).** (1)
+Ranges on a model that is not regressions worked through `estimate()` and not through `run()`. `run()` passed the
+report only to the exact formula; it now passes it to whatever takes it (`takes`, which says what settings a method
+takes for a problem, the rotation step's among them). And `run()` chooses the method itself, so `estimate()` never
+saw "auto" and never fell back from the formula to the sampler; the fallback is now in `choose_method`: for a model
+whose only unknown without a prior is a rotation that can be dealt with apart, the formula is the choice only where
+it applies (`regression_form` is tried), otherwise the general sampler. Ranges of nothing are now refused with a
+plain message (the results are ranges of the reported quantities: report at least one), by either route, where there
+was an index error. (2) The exact formula named for a model with proper priors refused with a message about improper
+priors chosen automatically; the message now says that only where a prior is improper. (3) The inspector's slow test
+estimates the two-shock toy by the general sampler like every other toy; it had stored prior draws for it as a toy
+no gradient sampler can estimate.

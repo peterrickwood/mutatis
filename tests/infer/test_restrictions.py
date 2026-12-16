@@ -8,7 +8,9 @@ import numpy as np
 import pytest
 
 from mutatis.compile.system import compile_model
-from mutatis.infer.estimate import estimate
+from mutatis.infer.estimate import choose_method, estimate, takes
+from mutatis.infer.posterior import SettingError
+from mutatis.infer.regression import NotApplicable
 from mutatis.infer.problem import build_problem
 from mutatis.measure.data import arrange
 from mutatis.quantities.simulate import simulate_data
@@ -214,6 +216,29 @@ def test_a_rotation_with_a_prior_is_drawn_apart_from_the_sampler(name):
     assert np.all(np.asarray(jax.vmap(problem.restriction_values)(values)) >= 0) and Q[:, 0, 0].min() >= 0
     assert abs(Q[:, 0, 0].mean() - 2 / np.pi) < 5 * np.sqrt((0.5 - 4 / np.pi**2) / 200), Q[:, 0, 0].mean()
     assert 0.3 < np.mean(Q[:, 1, 0] > 0) < 0.7                                        # and nothing fixes the sign of the other entry
+    with pytest.raises(NotApplicable, match="^the exact regression formula does not apply here: "):   # named, with proper priors: no word of improper ones
+        estimate(problem, jax.random.key(5), method="exact_regression")
+
+
+def test_the_automatic_choice_for_a_rotation_with_no_prior_is_the_formula_only_where_it_applies():
+    """No prior on the rotation makes the priors improper, where the automatic choice is the exact formula. A model the
+    formula does not cover (the forward-looking toy) goes to the general sampler, which gives ranges with the rotation apart;
+    regressions with flat priors stay with the formula. Ranges are of the reported quantities, so with none reported the
+    refusal says so."""
+    model, true, q, quantity = WITH_ROTATION["two_shock_forward_looking"]
+    without_prior = _on_simulated_data(e.SetPrior(q, prior="none").apply(model()), true)
+    assert not without_prior.proper and choose_method(without_prior) == "mcmc" and "report" in takes(without_prior, "mcmc")[0]
+    flat = load_model(ROTATED)
+    for edit in (e.SetPrior("dynamics.c", prior="flat"), e.SetPrior("dynamics.B", prior="flat"), e.SetPrior("dynamics.Sigma", prior="jeffreys"), e.SetPrior("dynamics.Q", prior="none")):
+        flat = edit.apply(flat)
+    regressions = _on_simulated_data(flat, ROTATED_TRUTH)
+    assert choose_method(regressions) == "exact_regression" and "report" in takes(regressions, "exact_regression")[0]
+    for problem, method in ((without_prior, "peak"), (regressions, "auto")):
+        with pytest.raises(SettingError, match="has no prior, so the results are ranges of the reported quantities: report at least one"):
+            estimate(problem, jax.random.key(5), method=method, n_draws=20)
+    ranges = estimate(regressions, jax.random.key(5), n_draws=20, report=("response(y[a], eps[s1], horizons=0)",))
+    lower, upper = ranges.diagnostics["bounds"]["response(y[a], eps[s1], horizons=0)"]
+    assert ranges.method == "exact_regression" and np.all(lower >= -1e-9) and np.all(upper > lower)
 
 
 @pytest.mark.medium

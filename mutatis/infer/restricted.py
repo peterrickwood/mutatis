@@ -11,6 +11,7 @@ import numpy as np
 from mutatis import _jax_config  # noqa: F401
 from mutatis.dist import UniformOrthogonal
 from mutatis.dist.domains import Orthogonal
+from mutatis.infer.posterior import SettingError
 from mutatis.infer.identification import fit_one_column, linear_in_one_column, linear_in_rotation, one_column_extremes, rotation_bounds
 from mutatis.quantities.expressions import evaluate_quantity
 from mutatis.spec.expr import parse_expression
@@ -27,6 +28,8 @@ class RestrictedOthers:
         self.no_prior = [u for u in self.others if u.no_prior]
         if self.no_prior and (len(self.no_prior) > 1 or not isinstance(self.no_prior[0].domain, Orthogonal)):
             raise ValueError("ranges are supported for one rotation with no prior; other unknowns with no prior are not supported yet")
+        if self.no_prior and not self.report:
+            raise SettingError(f"{self.no_prior[0].name} has no prior, so the results are ranges of the reported quantities: report at least one")
         self.method = None          # "one column" (exact) or "search" (rotation_bounds), decided at the first draw
         self.one_column = None
         self.report_sizes = None

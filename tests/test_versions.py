@@ -136,6 +136,28 @@ def test_a_first_answer_is_stored_while_the_run_goes_on_and_replaced_when_it_end
     assert any("the stored run is the first answer of a run that did not end" in r.getMessage() for r in caplog.records)
 
 
+def test_ranges_by_a_sampler_through_the_run(tmp_path, monkeypatch):
+    """A forward-looking model whose rotation has no prior, which the exact formula does not cover: `run()` hands the report to
+    whatever computes the ranges (here the peak method, which is quick, with the rotation dealt with apart), and its automatic
+    choice for such a model is the general sampler (seen with a stand-in, so that no chains are run)."""
+    from tests.infer.test_restrictions import TWO_SHOCK_TRUTH
+
+    model = e.SetPrior("demand.Q", prior="none").apply(toy("two_shock_forward_looking"))
+    system = compile_model(model)
+    dataset = simulate_data(system, solver(system)({k: jnp.asarray(v, dtype=float) for k, v in TWO_SHOCK_TRUTH.items()}), jax.random.key(4), 80)
+    report = ("response(p, e[s1], horizons=0..3)",)
+    result = runs.run(model, dataset, store=tmp_path, method="peak", report=report, n_draws=40)
+    ranges = result.summary["quantities"][report[0]]
+    assert result.run["method"] == "peak (normal approximation) + ranges" and ranges["draws"] == 40 and result.summary["plausibility"] == 1.0
+    np.testing.assert_allclose(ranges["set_mean_lower"], 0.0, atol=1e-9)             # the restriction's bound; the upper end is checked in tests/infer
+    assert np.all(np.diff(ranges["set_mean_upper"]) < 0) and ranges["set_mean_upper"][-1] > 0
+    asked = []
+    monkeypatch.setattr(runs, "estimate", lambda problem, key, method, **options: asked.append((method, options.get("report"))) or 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        runs.run(model, dataset, store=tmp_path, report=report)
+    assert asked == [("mcmc", report)]
+
+
 def test_storing_a_run_computes_its_quantities_once(tmp_path, monkeypatch):
     """The summary and the file of draws come from one computation of the reported quantities."""
     _, dataset = flat_var_and_data()

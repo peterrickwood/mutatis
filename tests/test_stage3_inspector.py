@@ -4,8 +4,8 @@ Run: .venv/bin/python -m pytest -m slow -s tests/test_stage3_inspector.py
 
 Every model is estimated through the one generic `run` into one results store, with short runs where the default would take
 long: Read (2022) under Restriction (1), conventionally and as ranges (1,000 exact draws each); Herbst and Schorfheide's model and
-every toy in tests/models by the general sampler with a ten-minute limit (except those in CANNOT_SAMPLE, stored from prior
-draws, with the reason given there). Then, for every run, the inspector's answers must be
+every toy in tests/models by the general sampler with a ten-minute limit (the two-shock toy's rotation, which no sampler can
+move, is drawn apart from it: decision 116). Then, for every run, the inspector's answers must be
 complete (every equation as mathematics, a posterior and, where proper, a prior for every estimated element, a fitted median and
 band for every observed series in every period, the reported quantities), and the server must answer on every page.
 """
@@ -28,14 +28,10 @@ from mutatis.versions import run as runs
 from mutatis.web import estimates
 from mutatis.web.server import Inspector, make_server
 from tests.spec.fixtures import toy
-from tests.web.conftest import TOYS, store_draws, toy_data
+from tests.web.conftest import TOYS, toy_data
 
 pytestmark = pytest.mark.slow
 DEMOS = Path(__file__).resolve().parents[1] / "demos"
-# Toys no gradient sampler can estimate, stored from 1,000 prior draws instead so the inspector is still tested on them. The two
-# shocks of two_shock_forward_looking are mixed by a rotation with an even prior, which gradient moves cannot change (its ranges,
-# with no prior on the rotation, are estimated in tests/infer/test_restrictions.py).
-CANNOT_SAMPLE = {"two_shock_forward_looking"}
 
 
 @pytest.fixture(scope="module")
@@ -56,9 +52,6 @@ def stored(tmp_path_factory):
     hs = DEMOS / "herbst_schorfheide2016"
     timed("herbst_schorfheide2016", lambda: runs.run(load_model((hs / "model.yaml").read_text()), load_manifest(hs / "data.yaml"), store=store, method="mcmc", max_seconds=600.0))
     for name in TOYS:
-        if name in CANNOT_SAMPLE:
-            timed(name, lambda: store_draws(store / name, toy(name), toy_data(name, periods=80), n=1000))
-            continue
         timed(name, lambda: runs.run(toy(name), toy_data(name, periods=80), store=store, method="mcmc", max_seconds=600.0))
     print("\n   seconds to estimate and store: " + ", ".join(f"{k} {v:.0f}" for k, v in seconds.items()))
     return store, keys
