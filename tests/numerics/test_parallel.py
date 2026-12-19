@@ -9,7 +9,8 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mutatis.numerics.parallel import (Local, NotEnoughMemory, ParallelError, Workers, compile_program, usable_cpus,
+from mutatis.numerics import parallel
+from mutatis.numerics.parallel import (Local, NotEnoughMemory, ParallelError, Workers, by_core, compile_program, usable_cores, usable_cpus,
                                       workers_affordable, working_memory)
 
 
@@ -22,6 +23,28 @@ def _program():
     # Programs sent to worker processes are compiled afresh, as compile_program requires (and the samplers do): the tests' own
     # compilation cache (tests/conftest.py) would otherwise hand back a cached program that a worker cannot run.
     return compile_program(_step, np.zeros(3), np.float64(0), np.float64(0), use_cache=False)
+
+
+def test_cpus_on_different_cores_come_first_and_cores_are_counted(monkeypatch):
+    """Two CPUs that are threads of one core do about one core's work between them (decision 122). However the machine numbers
+    its CPUs, the first k usable ones are on k different cores, and the cores are counted once each; where the operating
+    system does not say which CPUs share a core, each counts as a core."""
+    apart = lambda cpu: f"{cpu % 4},{cpu % 4 + 4}"            # CPUs 0 and 4 share a core, 1 and 5, ... (this numbering is common)
+    adjacent = lambda cpu: f"{cpu // 2 * 2}-{cpu // 2 * 2 + 1}"  # CPUs 0 and 1 share a core, 2 and 3, ...
+    unknown = lambda cpu: None
+    assert by_core([0, 1, 2, 3, 4, 5, 6, 7], apart) == [[0, 4], [1, 5], [2, 6], [3, 7]]
+    for allowed, core_of, ordered, cores in (([0, 1, 2, 3, 4, 5, 6, 7], apart, [0, 1, 2, 3, 4, 5, 6, 7], 4),
+                                             ([0, 1, 2, 3, 4, 5, 6, 7], adjacent, [0, 2, 4, 6, 1, 3, 5, 7], 4),
+                                             ([0, 1, 2, 3, 4, 5, 6, 7], unknown, [0, 1, 2, 3, 4, 5, 6, 7], 8),
+                                             ([0, 1, 4], apart, [0, 1, 4], 2),              # allowed only some: two cores, one with both threads
+                                             ([4, 5, 6, 7], apart, [4, 5, 6, 7], 4),
+                                             ([2, 3], adjacent, [2, 3], 1)):
+        monkeypatch.setattr(parallel, "_allowed_cpus", lambda allowed=allowed: allowed)
+        assert (usable_cpus(core_of), usable_cores(core_of)) == (ordered, cores), (allowed, core_of(0))
+    monkeypatch.undo()
+    here = usable_cpus()
+    assert sorted(here) == parallel._allowed_cpus() and 1 <= usable_cores() <= len(here)
+    assert len(by_core(here[:usable_cores()])) == usable_cores()      # on this machine: the first ones are on different cores
 
 
 def test_workers_and_this_process_run_a_compiled_program_alike():

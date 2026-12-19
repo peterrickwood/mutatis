@@ -15,12 +15,13 @@ import numpy as np
 import pytest
 import scipy.stats as ss
 
+import mutatis.infer.mcmc as mcmc_module
 from mutatis.infer.estimate import choose_method, estimate
 from mutatis.infer.evidence import evidence
 from mutatis.infer.mcmc import (CALL_SECONDS, CHUNK, MAX_WINDOW, SHAPE_DRAWS_PER_UNKNOWN, MCMCError, NotConvergedWarning, Reference,
-                                _call_sizes, _Climber, _climb_one, _convergence, _Counted, _FixedLength, _group_peaks, _plan, _Record, _respace,
+                                _call_sizes, _Climber, _convergence, _Counted, _FixedLength, _group_peaks, _plan, _Record, _respace,
                                 _Runner, _Sampler, _Search, _search_statement, _starts_at_peaks, _UntilConverged, _window_shape, _windows,
-                                _Tests, climbs_needed, hardware, mcmc, split_rhat, BROKE_INSIDE, BROKE_OUTSIDE, HELD, _divergence_note)
+                                _Tests, climbs_needed, hardware, mcmc, split_rhat, BROKE_INSIDE, BROKE_OUTSIDE, HELD, _divergence_note, _steps_too_big)
 from mutatis.numerics.parallel import Local, compile_program
 from mutatis.infer.problem import build_problem
 from mutatis.infer.posterior import SettingError
@@ -144,6 +145,64 @@ def test_a_run_says_how_many_trajectories_broke_down_and_stays_converged():
     clean = mcmc(_normal_target(), jax.random.key(0), replicas=4, processes=1, max_seconds=300.0, first_answer=handed.append, **PLAIN_CHAINS).diagnostics
     assert not handed and clean["first_answer"] is None
     assert clean["divergences"] == 0 and clean["divergence_note"] is None and clean["status"].startswith("converged after") and "broke down" not in clean["status"]
+
+
+CURVED = {   # log density, where 4 chains start, and the starting shape: two targets where one step size cannot suit every part
+    "banana": (lambda z: jax.scipy.stats.norm.logpdf(z[0], 0.0, 10.0) + jax.scipy.stats.norm.logpdf(z[1] - 0.1 * (z[0] ** 2 - 100.0)),
+               jnp.array([[-5.0, -7.5], [0.0, -10.0], [5.0, -7.5], [10.0, 0.0]]), jnp.array([100.0, 201.0])),
+    "funnel": (lambda z: jax.scipy.stats.norm.logpdf(z[0], 0.0, 3.0) + jnp.sum(jax.scipy.stats.norm.logpdf(z[1:], 0.0, jnp.exp(z[0] / 2))),
+               jnp.array([[-1.0, 0.1, 0.1, 0.1], [0.0, 0.5, -0.5, 0.0], [1.0, 1.0, 0.0, -1.0], [2.0, -2.0, 1.0, 0.5]]), jnp.array([9.0, 1.0, 1.0, 1.0])),
+}
+
+
+@pytest.mark.parametrize("name", sorted(CURVED))
+def test_steps_are_made_smaller_once_too_many_trajectories_break_down(name):
+    """The rule (decision 120): more than 1 in 500 of the kept draws' trajectories, and at least 10, broken where the density
+    is finite. On a banana and on a funnel, with fixed lengths so that the two runs make the same first 1,000 draws: a
+    sampler allowed to raises the acceptance its steps are tuned to, tunes them again (smaller), drops those draws and makes
+    1,000 more, with fewer broken trajectories; one not allowed to carries on. Both say which acceptance they ended with."""
+    assert _steps_too_big(10, 4000) and _steps_too_big(100, 40_000)
+    assert not _steps_too_big(9, 100) and not _steps_too_big(10, 5000) and not _steps_too_big(0, 0)   # too few; too small a share; nothing
+    log_target, start, shape = CURVED[name]
+    run = lambda raised: _Sampler(start.shape[1], "nuts", None, None, log_target, 0.8, 10, 10, raised_acceptance=raised).run(
+        jax.random.key(0), start, shape, 1, False, 64, _FixedLength(500, 1000)).diagnostics
+    plain, careful = run(None), run(0.95)
+    broke = plain["divergences"] - plain["divergences_outside"]
+    assert _steps_too_big(broke, 4000) and plain["smaller_steps"] is None and plain["acceptance_target"] == 0.8 and "made smaller" not in plain["status"]
+    smaller = careful["smaller_steps"]
+    assert (smaller["after_draws"], smaller["broke"], smaller["of"], smaller["acceptance"]) == (1000, broke, 4000, 0.95) and careful["acceptance_target"] == 0.95
+    assert smaller["step_after"] < smaller["step_before"]
+    assert [(w["window"], w["scans"]) for w in careful["warmup"]][len(plain["warmup"]):] == [("smaller steps", 75)]
+    assert careful["draws_per_chain"] == 1000 and careful["chains"].shape[1] == 1000 and not np.array_equal(careful["chains"], plain["chains"])
+    assert careful["divergences"] - careful["divergences_outside"] < broke
+    assert f"the steps were made smaller (tuned to an acceptance of 0.95) after {broke:,} of the first 4,000 trajectories broke down where the density is finite" in careful["status"]
+    print(f"\n   {name}: {broke} of 4,000 broke down, then {careful['divergences'] - careful['divergences_outside']} of 4,000; mean step {smaller['step_before']:.3g}, then {smaller['step_after']:.3g}")
+
+
+def test_steps_stay_as_they_are_where_trajectories_hold_and_where_the_caller_set_the_acceptance(monkeypatch):
+    """On a normal target no trajectory breaks down, and a sampler allowed to make its steps smaller gives the same draws as
+    one that is not. Through `mcmc`: the sampler is allowed to only where the caller left `target_acceptance` unset and the
+    step rule follows trajectories."""
+    normal = lambda z: jnp.sum(jax.scipy.stats.norm.logpdf(z))
+    start = jnp.asarray(np.random.default_rng(0).normal(size=(4, 3)))
+    run = lambda raised: _Sampler(3, "nuts", None, None, normal, 0.8, 10, 10, raised_acceptance=raised).run(
+        jax.random.key(0), start, jnp.ones(3), 1, False, 64, _FixedLength(200, 300)).diagnostics
+    plain, careful = run(None), run(0.95)
+    assert careful["smaller_steps"] is None and careful["acceptance_target"] == 0.8 and careful["divergences"] == 0
+    assert np.array_equal(careful["chains"], plain["chains"])
+
+    class Seen(Exception):
+        pass
+
+    def seen(self, *args, **kwargs):
+        raise Seen(self.accept, self.raised_accept)
+    monkeypatch.setattr(_Sampler, "run", seen)
+    given = {}
+    for label, settings in (("unset", {}), ("set", {"target_acceptance": 0.8}), ("random walk", {"step": "random_walk"})):
+        with pytest.raises(Seen) as raised:
+            mcmc(_normal_target(), jax.random.key(0), replicas=4, processes=1, max_seconds=300.0, **PLAIN_CHAINS, **settings)
+        given[label] = raised.value.args
+    assert given == {"unset": (0.8, 0.95), "set": (0.8, None), "random walk": (0.234, None)}
 
 
 def test_convergence_is_judged_on_the_counted_draws():
@@ -283,51 +342,142 @@ def test_valley_test_joins_end_points_on_a_curved_peak():
     assert _group_peaks(ends, batch)[1] == 1
 
 
-def test_a_climb_certifies_peaks_and_rejects_saddles_and_unfinished_points():
+def _surface(f, d=2):
+    """A target whose log density is f, to climb on."""
+    return type("Surface", (), {"size": d, "proper": True, "log_prior": lambda self, z: f(z), "log_likelihood": lambda self, z: 0.0,
+                                "draw_prior": lambda self, k: 2.0 * jax.random.normal(k, (d,))})()
+
+
+def test_a_climb_certifies_peaks_and_leaves_saddles():
     """f(x, y) = -(x^2 - 1)^2 - y^2: peaks at (-1, 0) and (1, 0), a saddle at (0, 0). A climb that starts exactly at the saddle
-    cannot move (the gradient is zero) and must not be certified, as the density rises along x there. Climbs from elsewhere
-    end at a peak, certified."""
+    has no slope to follow; the Hessian there shows that the density rises along x, the climb steps off that way and ends at
+    a peak (decision 125; before it, such a climb stopped at the saddle, not certified). Every climb ends at a certified peak."""
     f = lambda z: -(z[0] ** 2 - 1.0) ** 2 - z[1] ** 2
-    climb = compile_program(_climb_one(f), np.zeros((8, 2)), np.int64(8))
     starts = np.array([[0.0, 0.0], [0.3, 1.0], [-0.2, -2.0], [2.0, 0.5], [-3.0, 1.0], [0.0, 0.0], [0.7, 0.0], [-0.7, 0.0]])
-    x, value, certified, cov = (np.asarray(a) for a in climb(starts, np.int64(8)))
-    assert not certified[0] and not certified[5], x[[0, 5]]
-    assert certified[[1, 2, 3, 4, 6, 7]].all()
+    made, x, value, certified, cov, again, unsettled, _ = _climber(_surface(f))._climb(starts, float("inf"))
+    assert made == 8 and certified.all() and again == 0 and unsettled == 0
     # the certificate: the predicted further rise is below 1e-8, so the value is within 1e-8 of the peak's (0), and with
     # curvature 8 along x the position within sqrt(2 x 1e-8 / 8) = 5e-5 of it
-    assert np.all(value[certified] > -1e-8) and np.all(value[certified] <= 0.0)
-    np.testing.assert_allclose(np.abs(x[certified][:, 0]), 1.0, atol=5e-5)
+    assert np.all(value > -1e-8) and np.all(value <= 0.0)
+    np.testing.assert_allclose(np.abs(x[:, 0]), 1.0, atol=5e-5)
+    np.testing.assert_array_equal(np.sign(x[[1, 2, 3, 4, 6, 7], 0]), [1, -1, 1, -1, 1, -1])
     # the covariance of the normal approximation: the inverse of minus the Hessian at the end point, diag(12 x^2 - 4, 2)
-    np.testing.assert_allclose(cov[1], np.diag([1 / (12 * x[1, 0] ** 2 - 4), 1 / 2.0]), rtol=1e-12, atol=1e-15)
-    # a call for 3 climbs makes the first 3 and no more: the same results for those, zeros for the rest
-    first = [np.asarray(a) for a in climb(starts, np.int64(3))]
-    for whole, part in zip((x, value, certified, cov), first):
-        np.testing.assert_array_equal(part[:3], whole[:3])
-        assert not part[3:].any()
+    np.testing.assert_allclose(cov[1], np.diag([1 / (12 * x[1, 0] ** 2 - 4), 1 / 2.0]), rtol=1e-10, atol=1e-15)
 
 
-def test_a_climb_allowed_through_saddles_goes_on_where_the_density_does_not_fall_in_every_direction():
+def test_a_climb_goes_on_where_the_density_does_not_fall_in_every_direction():
     """f(g, b) = -(g b - 1)^2 - (g - 2)^2, the shape of an equation in which two coefficients multiply: one peak, at (2, 0.5); a
-    saddle at (0, -2); and near g = 0 the density hardly depends on b. From (0.001, 50) the sampler's climb stops, not certified,
-    where the density still rises in one direction; the climb the peak method uses goes on to the peak. Exactly at the saddle
-    neither can move, and neither certifies it."""
+    saddle at (0, -2); and near g = 0 the density hardly depends on b. From (0.001, 50), and from the saddle itself, the
+    climb reaches the peak."""
     f = lambda z: -(z[0] * z[1] - 1.0) ** 2 - (z[0] - 2.0) ** 2
-    starts = np.array([[0.0, -2.0], [1e-3, 50.0], [3.0, 3.0], [-2.0, 1.0]] + [[0.0, 0.0]] * 4)
-    plain, through = (compile_program(_climb_one(f, option), np.zeros((8, 2)), np.int64(8))(starts, np.int64(4)) for option in (False, True))
-    assert np.asarray(plain[2])[:4].tolist() == [False, False, True, True]
-    assert np.asarray(through[2])[:4].tolist() == [False, True, True, True]
-    np.testing.assert_allclose(np.asarray(through[0])[1:4], [[2.0, 0.5]] * 3, atol=1e-4)
-    np.testing.assert_array_equal(np.asarray(through[0])[0], [0.0, -2.0])
+    made, x, _, certified, _, _, _, _ = _climber(_surface(f))._climb(np.array([[0.0, -2.0], [1e-3, 50.0], [3.0, 3.0], [-2.0, 1.0]]), float("inf"))
+    assert made == 4 and certified.all()
+    np.testing.assert_allclose(x, [[2.0, 0.5]] * 4, atol=1e-4)
 
 
 def test_a_climb_from_a_start_without_a_density_goes_nowhere():
     """Where the density is not finite (a model without a solution there), nothing is tried: the start comes back, not
     certified, with minus infinity, so the search can tell it from a climb that failed."""
     f = lambda z: jnp.where(z[0] > 0, -jnp.sum((z - 1.0) ** 2), -jnp.inf)
-    climb = compile_program(_climb_one(f), np.zeros((8, 2)), np.int64(8))
-    x, value, certified, _ = (np.asarray(a) for a in climb(np.array([[-1.0, 0.0], [0.5, 3.0]] + [[0.0, 0.0]] * 6), np.int64(2)))
-    assert not certified[0] and value[0] == -np.inf and np.array_equal(x[0], [-1.0, 0.0])
+    made, x, value, certified, _, _, _, _ = _climber(_surface(f))._climb(np.array([[-1.0, 0.0], [0.5, 3.0]]), float("inf"))
+    assert made == 2 and not certified[0] and value[0] == -np.inf and np.array_equal(x[0], [-1.0, 0.0])
     assert certified[1] and np.allclose(x[1], 1.0, atol=1e-4)
+
+
+def test_a_climb_walks_until_it_stops_gaining_whatever_the_size_of_the_log_density():
+    """A curved valley (Rosenbrock's) with a log density of about minus ten million, as a model with much data has. The walk
+    needs hundreds of small steps along the valley. It is over when its steps stop gaining, by an absolute amount: the
+    earlier walk stopped when one step gained less than 1 part in 100,000 of the log density (here, 100), far from the peak,
+    and after 200 steps at most (decision 125)."""
+    f = lambda z: -1e7 - 100.0 * (z[1] - z[0] ** 2) ** 2 - (1.0 - z[0]) ** 2
+    climber = _climber(_surface(f))
+    made, x, value, certified, _, _, _, _ = climber._climb(np.array([[-1.2, 1.0], [3.0, -4.0], [-3.0, 9.5]]), float("inf"))
+    assert made == 3 and certified.all()
+    np.testing.assert_allclose(x, 1.0, atol=1e-3)
+    np.testing.assert_allclose(value, -1e7, atol=1e-6)
+
+
+def test_newton_steps_that_stop_gaining_end_the_climb_without_a_certificate():
+    """f(x, y) = -exp(x) - y^2 rises for ever as x falls, ever more slowly: a ridge that never comes down. With the Hessian,
+    each Newton step moves x by -1 and gains exp(x) (1 - 1/e), and the certificate (half the decrement, exp(x) / 2, below
+    1e-8) would be met only near x = -18. From (-2, 0) the steps gain 0.086, 0.031, 0.012, 0.0043, 0.0016, 0.0006, 0.0002,
+    0.00008: the last five together are the first five to gain less than 0.01, so the climb ends after 8 Newton steps, not
+    certified. (Found on two of MARTIN's equations, where such steps went on for as long as they were allowed.)"""
+    f = lambda z: -jnp.exp(z[0]) - z[1] ** 2
+    climber = _climber(_surface(f))
+    at, state = climber._at, climber._state(np.array([-2.0, 0.0]))
+    state[at["next"]], state[at["f"]], state[at["best_f"]] = np.int64(mcmc_module.TESTING), np.float64(-np.exp(-2.0)), np.float64(-np.exp(-2.0))
+    known, _ = climber._known(None)
+    end = [np.asarray(leaf) for leaf in jax.jit(climber._advance)(*state, np.int64(10**6), *known)]
+    assert int(end[at["next"]]) == mcmc_module.ENDED and int(end[at["ended"]]) == mcmc_module.NO_GAIN and int(end[at["hessians"]]) == 8
+    np.testing.assert_allclose(end[at["x"]], [-10.0, 0.0], atol=1e-6)
+    assert not end[at["cov"]].any()
+
+
+def test_a_climb_pinned_against_an_edge_of_the_region_where_the_density_is_finite_says_so():
+    """f(x, y) = x - y^2 where x < 1, and no density beyond: the density rises all the way to the edge x = 1, so there is
+    no peak, and every point a climb tries uphill of the edge has no density. The climb ends against the edge (x just
+    under 1), not certified, and is counted as ended at an edge; the search's statement says so. It ends where it met the
+    edge, with y not yet at 0: the highest point along the edge is not found, because the climb does not slide along it.
+    (Found on the housing model: 1 climb in 16 ended against the edge of the region where the model has one stable
+    solution, with 450 of log density still to gain along that edge.)"""
+    f = lambda z: jnp.where(z[0] < 1.0, z[0] - z[1] ** 2, -jnp.inf)
+    climber = _climber(_surface(f))
+    made, x, value, certified, _, again, unsettled, edge = climber._climb(np.array([[-3.0, 2.0], [0.0, -1.0]]), float("inf"))
+    assert made == 2 and edge == 2 and not certified.any() and again == 0 and unsettled == 0
+    assert np.all(x[:, 0] < 1.0) and np.all(x[:, 0] > 1.0 - 1e-6)
+    np.testing.assert_allclose(value, x[:, 0] - x[:, 1] ** 2)
+    search = mcmc_module._Search(8, 8, 7, np.zeros((1, 2)), np.zeros(1), np.eye(2)[None], 1.0, "stopped", n_edge=1)
+    assert search.summary()["at_edge"] == 1
+    assert "1 climb ended at an edge of the region where the density is finite (for instance where the model stops having a solution), not at a peak" in _search_statement(search, "search", True)
+
+
+def test_a_climb_is_the_same_however_it_is_cut_into_calls(monkeypatch):
+    """The time limit is checked between compiled calls, each sized to take about CALL_SECONDS. With calls of one step each,
+    the climbs end where they do in calls of any length, to the last bit."""
+    f = lambda z: -(z[0] * z[1] - 1.0) ** 2 - (z[0] - 2.0) ** 2
+    starts = np.array([[0.0, -2.0], [1e-3, 50.0], [3.0, 3.0], [-2.0, 1.0]])
+    whole = _climber(_surface(f))._climb(starts, float("inf"))
+    monkeypatch.setattr(mcmc_module, "CALL_SECONDS", 0.0)       # then every call is of one evaluation's work
+    in_steps = _climber(_surface(f))._climb(starts, float("inf"))
+    for a, b in zip(whole, in_steps):
+        np.testing.assert_array_equal(a, b)
+
+
+def test_a_walk_that_ends_at_a_peak_already_certified_needs_no_hessian():
+    """Two peaks, at (-1, 0) and (1, 0), with a dip of 4 in log density between them. Climbs made with both already certified end at one or the other without a Hessian of their own: they come
+    back as that peak exactly, certified, and the search counts them as found again. A start from which the peaks given
+    are not reached is climbed in full."""
+    f = lambda z: -4.0 * (z[0] ** 2 - 1.0) ** 2 - z[1] ** 2
+    climber = _climber(_surface(f))
+    starts = np.array([[0.3, 1.0], [-0.2, -2.0], [2.0, 0.5], [-3.0, 1.0]])
+    _, x, value, certified, cov, _, _, _ = climber._climb(starts[:2], float("inf"))
+    both = mcmc_module._Peaks(climber.logp_batch)
+    assert both.add(x, value, cov)[1] == 2
+    made, x_again, value_again, certified_again, cov_again, again, _, _ = climber._climb(starts, float("inf"), both)
+    assert made == 4 and again == 4 and certified_again.all()
+    np.testing.assert_array_equal(x_again, x[[0, 1, 0, 1]])
+    np.testing.assert_array_equal(cov_again, cov[[0, 1, 0, 1]])
+    right = mcmc_module._Peaks(climber.logp_batch)
+    right.add(x[:1], value[:1], cov[:1])
+    _, x_some, _, certified_some, _, again, _, _ = climber._climb(starts, float("inf"), right)
+    assert again == 2 and certified_some.all() and np.allclose(x_some[[1, 3], 0], -1.0, atol=5e-5)
+    search = _climber(_surface(f)).search(jax.random.key(0), float("inf"), 29)
+    assert search.n_peaks == 2 and search.n_certified == 29 and search.n_again >= 20 and search.summary()["found_again"] == search.n_again
+
+
+def test_a_climb_that_does_not_settle_is_set_aside(monkeypatch):
+    """A climb is set aside once it has taken 5 times the work of the typical climb that a Hessian ended, so that one that
+    never settles cannot take all the time: it counts as made, not certified, and the search says so. Here the typical
+    climb is said to have taken 3 evaluations, and calls are of one step, so the limit is met within a few steps."""
+    f = lambda z: -1e7 - 100.0 * (z[1] - z[0] ** 2) ** 2 - (1.0 - z[0]) ** 2
+    monkeypatch.setattr(mcmc_module, "CALL_SECONDS", 0.0)
+    climber = _climber(_surface(f))
+    climber._typical = [3]
+    made, x, value, certified, _, _, unsettled, _ = climber._climb(np.array([[-1.2, 1.0]]), float("inf"))
+    assert made == 1 and unsettled == 1 and not certified[0] and -1e7 - 30.0 < value[0] < -1e7 - 1.0      # the highest point it had reached
+    search = mcmc_module._Search(8, 8, 7, x, value, np.zeros((1, 2, 2)), 1.0, "stopped", n_unsettled=1)
+    assert search.summary()["unsettled"] == 1
 
 
 def test_ridge_points_of_a_curved_peak_are_not_peaks():
@@ -346,11 +496,13 @@ def test_search_stops_once_enough_starts_find_nothing_new_and_states_its_detecti
     one = _normal_target(d=5)
     search = _climber(one).search(jax.random.key(0), float("inf"), 64)
     assert search.n_peaks == 1 and search.n_certified == search.n_starts == 64      # exactly the climbs asked for: the last round is cut to fit
-    # the limit's meaning: a peak reached from that share of starting draws is missed by every start with probability (1 - p)^N = 5%
+    # the limit's meaning: a peak reached from that share of starting draws is missed by every start with probability (1 - p)^N = 1/2
     p, N = search.detection_limit, search.n_starts
-    assert (1 - p) ** N == pytest.approx(0.05) and p == pytest.approx(1 - 0.05 ** (1 / 64))
-    assert _search_statement(search, "search", True) == ("searched 64 starts (1 peak found): a peak reached from fewer than 1 in 22 prior draws could have been "
-                                                         "missed (one reached from that share is missed with probability 0.05)")
+    assert (1 - p) ** N == pytest.approx(0.5) and p == pytest.approx(1 - 0.5 ** (1 / 64))
+    assert _search_statement(search, "search", True) == ("searched 64 starts (1 peak found): a peak reached from fewer than 1 in 93 prior draws could have been "
+                                                         "missed (one reached from that share is missed with probability 0.5)")
+    unsettled = _Search(64, 64, 62, search.points, search.values, search.covs, 1.0, "stopped", n_unsettled=2)
+    assert "(1 peak found; 2 climbs set aside after 5 times a typical climb's work without ending)" in _search_statement(unsettled, "search", True)
     assert _search_statement(None, "prior", True).startswith("no peak search (starts='prior')")
     stricter = _climber(one).search(jax.random.key(0), float("inf"), 64, miss_probability=0.01)   # the same climbs vouch for less at a smaller chance of missing
     assert stricter.n_starts == 64 and stricter.detection_limit == pytest.approx(1 - 0.01 ** (1 / 64)) and stricter.detection_limit > p
@@ -360,7 +512,9 @@ def test_search_stops_once_enough_starts_find_nothing_new_and_states_its_detecti
 
 
 def test_the_climbs_needed_follow_from_what_may_be_missed():
-    """The smallest N with (1 - share)^N <= chance: 299 for a 1 in 20 chance of missing a peak reached from 1 in 100 draws."""
+    """The smallest N with (1 - share)^N <= chance: 69 for an even chance of missing a peak reached from 1 in 100 draws (the
+    defaults), 299 for a 1 in 20 chance."""
+    assert climbs_needed(mcmc_module.MISS_PROBABILITY, mcmc_module.SMALLEST_PEAK) == 69
     assert [climbs_needed(0.05, share) for share in (0.5, 0.1, 0.05, 0.01, 0.001, 1e-4)] == [5, 29, 59, 299, 2995, 29956]
     assert climbs_needed(0.01, 0.01) == 459 and climbs_needed(0.5, 0.01) == 69
     for chance, share in ((0.05, 0.01), (0.01, 0.2), (0.3, 0.003)):
@@ -417,9 +571,10 @@ def test_the_most_draws_kept_for_each_chain_is_a_setting():
 
 def test_search_stops_at_its_time_limit(caplog):
     caplog.set_level("INFO", logger="mutatis")
-    search = _climber(_normal_target(d=5)).search(jax.random.key(0), 0.0, 64)   # deadline already passed: one call, of one climb
-    assert search.n_starts == 1 and "time limit" in search.stopped
-    assert [r.getMessage().split(",")[0] for r in caplog.records] == ["peak search: 1 starts made (peaks found: 1)"]   # each round of climbs is reported as it ends
+    search = _climber(_normal_target(d=5)).search(jax.random.key(0), 0.0, 64)   # deadline already passed: one call, of one step, and the climb is dropped
+    assert search.n_starts == 0 and search.n_peaks == 0 and "time limit" in search.stopped
+    assert [r.getMessage().split(",")[0] for r in caplog.records] == ["peak search: 0 starts made (peaks found: 0)"]   # each round of climbs is reported as it ends
+    assert _search_statement(search, "search", True).startswith("no climb of the peak search ended in the time it had")
 
 
 def test_a_search_can_be_made_in_parts():
@@ -494,15 +649,37 @@ def test_search_counts_the_peaks_of_benchmark_targets(name, peaks):
     assert search.n_peaks == peaks
 
 
+@pytest.mark.medium
+def test_the_sampler_at_its_defaults_makes_its_steps_smaller_on_a_banana_and_says_so():
+    """The benchmark's strong banana through the public sampler, where chains at the usual acceptance pass every convergence
+    test with too narrow a spread (decision 120): the steps are made smaller, the draws before that are not in the result, the
+    status says so, and fewer trajectories break down afterwards than before."""
+    from benchmarks.samplers.targets import build
+
+    posterior = mcmc(build("banana_d2_strong"), jax.random.key(3), replicas=4, processes=1, max_seconds=900.0)
+    d = posterior.diagnostics
+    smaller = d["smaller_steps"]
+    print(f"\n   {d['status']}\n   {smaller}")
+    assert d["converged"] and smaller is not None and d["acceptance_target"] == 0.95 and smaller["step_after"] < smaller["step_before"]
+    assert "the steps were made smaller (tuned to an acceptance of 0.95)" in d["status"] and d["warmup"][-1]["window"] == "smaller steps"
+    assert (d["divergences"] - d["divergences_outside"]) / (d["draws_per_chain"] * 4) < smaller["broke"] / smaller["of"]
+    assert posterior.particles.shape[0] == d["draws_kept_per_chain"] * 4
+
+
 def test_replicas_and_processes_from_the_hardware(monkeypatch):
-    cpu = lambda n: {"platform": "cpu", "devices": 1, "usable_cpus": n, "accelerator": False}
-    assert _plan(cpu(1), "auto", "auto") == (4, 1)        # one CPU: 4 replicas in this process
-    assert _plan(cpu(8), "auto", "auto") == (8, 8)        # one replica per CPU, each in its own process
+    cpu = lambda cores, threads=1: {"platform": "cpu", "devices": 1, "usable_cpus": cores * threads, "usable_cores": cores, "accelerator": False}
+    assert _plan(cpu(1), "auto", "auto") == (4, 1)        # one core: 4 replicas in this process
+    assert _plan(cpu(8), "auto", "auto") == (8, 8)        # one replica per core, each in its own process
+    assert _plan(cpu(4, threads=2), "auto", "auto") == (4, 4)   # cores are counted, not their threads (decision 122)
+    assert _plan(cpu(1, threads=2), "auto", "auto") == (4, 1)
+    assert _plan(cpu(4, threads=2), "auto", 8) == (8, 8)  # the caller's own number of processes is taken as given
     assert _plan(cpu(3), "auto", "auto") == (4, 2)        # at least 4 replicas, shared equally over the processes
     assert _plan(cpu(192), "auto", "auto") == (64, 64)    # at most 64 processes
     assert _plan(cpu(8), 4, "auto") == (4, 4)
     assert _plan(cpu(8), "auto", 1) == (4, 1)
-    assert _plan({"platform": "gpu", "devices": 1, "usable_cpus": 8, "accelerator": True}, "auto", "auto") == (64, 1)
+    assert _plan({"platform": "gpu", "devices": 1, "usable_cpus": 8, "usable_cores": 8, "accelerator": True}, "auto", "auto") == (64, 1)
+    here = hardware()
+    assert 1 <= here["usable_cores"] <= here["usable_cpus"]
 
     class FakeDevice:
         platform = "gpu"
@@ -695,13 +872,13 @@ def test_the_default_on_one_peak_starts_there_and_runs_plain_chains_with_a_full_
     assert d["converged"] and d["rungs"] == 1 and d["peaks_found"] == 1 and d["peaks_that_matter"] == 1 and d["ladder_reason"] is None, d["status"]
     # the first answer is handed over once, when it is in: the draws returned in the end, with the one climb then made behind them
     assert len(handed) == 1 and np.array_equal(handed[0].particles, posterior.particles) and handed[0].diagnostics["starts_used"] == 1
-    assert handed[0].diagnostics["status"] == "converged after 300 draws per chain; a first answer: the peak search goes on (1 of the 299 climbs asked for are made)"
+    assert handed[0].diagnostics["status"] == "converged after 300 draws per chain; a first answer: the peak search goes on (1 of the 69 climbs asked for are made)"
     assert handed[0].diagnostics["peak_search"].startswith("searched 1 starts (1 peak found)") and handed[0].diagnostics["converged"]
-    assert d["mass_matrix"] == "full" and d["starts_used"] == climbs_needed(0.05, 0.01) and d["peak_search"].startswith("searched")
-    # one climb before the chains (one process), the other 298 after the first answer, which stands
+    assert d["mass_matrix"] == "full" and d["starts_used"] == 69 and d["peak_search"].startswith("searched")
+    # one climb before the chains (one process), the other 68 after the first answer, which stands
     first = d["first_answer"]
     assert first["starts"] == 1 and first["converged"] and not first["superseded"] and first["seconds"] < d["seconds"] and d["timings"]["later search"] > 0
-    assert d["status"] == first["status"] and "298" not in d["search"]["stopped"] and "299 asked for" in d["search"]["stopped"]
+    assert d["status"] == first["status"] and "68" not in d["search"]["stopped"] and "69 asked for" in d["search"]["stopped"]
     # started in the posterior with its covariance as the shape: short trajectories from the first scan, and warm-up over
     # after the first window, two slow ones and the last
     rates = [w["gradients"] / (d["replicas"] * w["scans"]) for w in d["warmup"]]
@@ -766,7 +943,7 @@ def test_several_processes_find_both_peaks_before_the_chains_and_the_ladder_is_t
     posterior = mcmc(TwoPeaks(), jax.random.key(0), processes=4)
     d = posterior.diagnostics
     assert d["converged"] and d["first_answer"]["starts"] == 4 and not d["first_answer"]["superseded"], d["status"]
-    assert d["ladder_reason"] == "the search found 2 separate peaks that matter" and d["starts_used"] == climbs_needed(0.05, 0.01)
+    assert d["ladder_reason"] == "the search found 2 separate peaks that matter" and d["starts_used"] == 69
     upper = np.mean(posterior.particles[:, 0] > 0)
     assert abs(upper - 0.7) < 5 * 0.46 / np.sqrt(d["min_ess"]), (upper, d["min_ess"])
 
@@ -788,7 +965,7 @@ def test_time_running_out_during_the_later_climbs_leaves_the_converged_answer_an
     converge in the first seconds, the climbs take the rest of the minute, and the result is the converged draws with a
     weaker statement about peaks."""
     target = _normal_target(d=10)
-    posterior = mcmc(target, jax.random.key(0), processes=1, smallest_peak=1e-6, max_seconds=60.0)
+    posterior = mcmc(target, jax.random.key(0), processes=1, smallest_peak=1e-6, miss_probability=0.05, max_seconds=60.0)
     d = posterior.diagnostics
     made = d["starts_used"]
     assert d["converged"] and d["stopped_by"] == "converged" and d["first_answer"]["converged"] and 1 < made < climbs_needed(0.05, 1e-6), d["status"]

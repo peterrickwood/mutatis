@@ -8,6 +8,11 @@ slower than one device for a Kalman-filter likelihood, whose many small linear-a
 on 4 devices: 1.0 s, against 0.17 s for one chain alone). The same program in separate processes pinned to their own CPUs ran
 at full speed: 0.17 s alone, 0.17 to 0.33 s with 4 at once, 0.23 to 0.42 s with 8 at once (8 CPUs, 4 physical cores).
 
+Why cores are counted, not CPUs (decision 122): many machines list two CPUs for each core (its two threads), and two
+processes on one core each run at about half speed (a likelihood value 0.275 s in a worker whose core's other thread was
+busy, against 0.148 s alone). `usable_cpus` puts CPUs on different cores first, and `usable_cores` says how many cores
+there are.
+
 Why compile here and send the compiled program: compiling the sampler's program for a forward-looking model took 12 s here,
 17 s in a process pinned to one CPU, and 29 s in each of 6 pinned processes compiling at once. Loading the compiled program
 (`jax.experimental.serialize_executable`) took 0.5 to 0.8 s, and it ran bit for bit like the original.
@@ -48,11 +53,40 @@ import numpy as np
 RESERVE_SHARE = 0.2   # of the machine's memory, kept free: for compiling in this process and for everything else (a rule of thumb)
 
 
-def usable_cpus() -> list[int]:
-    """The CPUs this process may run on."""
+def _allowed_cpus() -> list[int]:
     if hasattr(os, "sched_getaffinity"):
         return sorted(os.sched_getaffinity(0))
     return list(range(os.cpu_count() or 1))
+
+
+def _core_of(cpu: int) -> str | None:
+    """What identifies the core that CPU `cpu` is a thread of: Linux's list of the CPUs sharing it, the same text for each of
+    them. None where the operating system does not say."""
+    try:
+        with open(f"/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list") as f:
+            return f.read().strip() or None
+    except OSError:
+        return None
+
+
+def by_core(cpus: list[int], core_of=_core_of) -> list[list[int]]:
+    """`cpus` grouped by the core each is a thread of, in the order given. A CPU whose core is not known is a core of its own."""
+    groups = {}
+    for cpu in cpus:
+        groups.setdefault(core_of(cpu) or ("alone", cpu), []).append(cpu)
+    return list(groups.values())
+
+
+def usable_cpus(core_of=_core_of) -> list[int]:
+    """The CPUs this process may run on, CPUs on different cores first: one from each core, then a second from each, and so
+    on. So the first k are on k different cores wherever there are that many."""
+    groups = by_core(_allowed_cpus(), core_of)
+    return [group[i] for i in range(max(len(g) for g in groups)) for group in groups if i < len(group)]
+
+
+def usable_cores(core_of=_core_of) -> int:
+    """How many different cores the CPUs this process may run on are threads of."""
+    return len(by_core(_allowed_cpus(), core_of))
 
 
 def _meminfo(key: str) -> int | None:

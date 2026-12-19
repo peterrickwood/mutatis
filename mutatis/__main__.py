@@ -77,7 +77,7 @@ def main(argv=None) -> int:
                                 help="mcmc: where the chains start. search (the default): at the peaks a search finds; pathfinder: from a quick approximation; prior: at prior draws")
         estimating.add_argument("--rungs", type=_value, help="mcmc: the tempering ladder. decide (the default): only if several peaks are found or the chains disagree; "
                                                              "auto: always, its size tuned; 1: never; a larger number: that many rungs")
-        estimating.add_argument("--replicas", type=_value, help="mcmc: the number of chains. auto (the default): one for each CPU, at least 4")
+        estimating.add_argument("--replicas", type=_value, help="mcmc: the number of chains. auto (the default): one for each core, at least 4")
         estimating.add_argument("--precision", type=float, help="mcmc: the error allowed in a posterior mean, in posterior standard deviations (default 0.05, "
                                                                 "which asks for 400 effective draws; 0.025 asks for 1,600)")
         estimating.add_argument("--rhat", type=float, help="mcmc: the chains must agree this closely on every unknown (R-hat below it; default 1.01)")
@@ -85,8 +85,8 @@ def main(argv=None) -> int:
         estimating.add_argument("--round-trips", type=int, help="mcmc, with a ladder: trips from the ladder's easy end to the posterior and back wanted of each chain (default 2)")
         estimating.add_argument("--smallest-peak", type=float, help="mcmc and peak: the peak search is to find a peak that this share of starting draws leads to "
                                                                     "(default 0.01, 1 in 100) ...")
-        estimating.add_argument("--miss-probability", type=float, help="... with at most this chance of missing it (default 0.05, 1 in 20). The two give the number of "
-                                                                       "climbs: 299 at the defaults, 59 for --smallest-peak 0.05, 2995 for 0.001")
+        estimating.add_argument("--miss-probability", type=float, help="... with at most this chance of missing it (default 0.5, an even chance). The two give the number of "
+                                                                       "climbs: 69 at the defaults, 299 for --miss-probability 0.05, 693 for --smallest-peak 0.001")
         estimating.add_argument("--search-limit", type=int, help="mcmc and peak: no peak search for a model with more unknowns than this (default 200)")
         estimating.add_argument("--valley", type=float, help="mcmc and peak: two peaks found are separate when the log density dips by more than this on the "
                                                              "straight line between them (default 2)")
@@ -96,7 +96,7 @@ def main(argv=None) -> int:
         estimating.add_argument("--ladder-after", type=int, help="mcmc: chains that still disagree after this many warm-up rounds get a ladder (default 1000)")
         estimating.add_argument("--max-kept", type=_value, help="mcmc: the most draws kept for each chain; past it every second kept draw is dropped "
                                                                 "(default 50000; all for no limit)")
-        estimating.add_argument("--processes", type=_value, help="mcmc and peak: worker processes. auto (mcmc's default): as many as there are CPUs")
+        estimating.add_argument("--processes", type=_value, help="mcmc and peak: worker processes. auto (mcmc's default): as many as there are cores (two CPUs that are threads of one core count once)")
         estimating.add_argument("--set", action="append", default=[], metavar="NAME=VALUE",
                                 help="any other setting of the method, for example --set step=hmc; may be given more than once. A setting the method does not have is an error")
     att.add_argument("--step", action="append", required=True, help="YAML list of edits applied together as one step, named after the file; give one for each step, in order")

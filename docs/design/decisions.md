@@ -547,7 +547,7 @@ search (BFGS, then SLSQP) on none, 94% of its starts reaching the exact bound (6
 falls short on none (largest gap 4.5e-11 of the width). Tests: two random cases with proxy restrictions where the barrier search
 alone falls short by more than 1e-3 now match the exact reduction to 1e-8. Alternatives, rejected in discussion: an exact rule
 for proxy restrictions (specific to one kind of restriction), and accepting bounds that may be too narrow (they understate
-uncertainty without saying so). Parked item 4 reviews the optimisation methods together.
+uncertainty without saying so). The optimisation methods were reviewed together on 2026-12-18 (decision 124).
 
 **54. Dynare files are imported as published, at full size; the housing model's likelihood equals Dynare's (stage 4, first
 part).** The importer (decision 51) now handles what Gibbs, Hambur and Nodari's (2018) code uses: files included with
@@ -1456,7 +1456,7 @@ now `mcmc`, the general sampler; the exact regression formula (improper priors, 
 prior draws (shocks sampled as unknowns) are chosen as before. Why: no result of any demonstration came from SMC (every
 stored run is the exact formula, `mcmc` or `peak`); it was dropped as a candidate for the default on 2026-11-27, after
 being confidently wrong on 13 of 34 runs of the short benchmark suite at 2,000 particles, with errors that did not shrink
-at ten times the particles (parked item 2); it has no convergence test of its own; and yet the automatic choice still
+at ten times the particles (decision 119); it has no convergence test of its own; and yet the automatic choice still
 led to it. A method that is not needed and is worse than what is used has no place in the package. What goes with it:
 the log marginal likelihood as a by-product of a run. No remaining sampler sets it, so a stored run's summary and the
 comparison of two runs say it is not defined, as they already did for every `mcmc` run; it is computed from the draws
@@ -1759,3 +1759,221 @@ was an index error. (2) The exact formula named for a model with proper priors r
 priors chosen automatically; the message now says that only where a prior is improper. (3) The inspector's slow test
 estimates the two-shock toy by the general sampler like every other toy; it had stored prior draws for it as a toy
 no gradient sampler can estimate.
+
+**118. The forward-looking solve keeps its count of roots, and with it the two kinds of failure (2026-12-17; decided by
+Peter; closes parked item 1).** The parked proposal was to stop counting roots during estimation and report one status,
+"no unique solution", because the count was 85 to 90% of the solve's time. Measured on the two larger models' own
+matrices, on one processor: the count is 4.6 ms of a 13.3 ms solve at 81 variables (the base model) and 12.8 ms of
+40.8 ms at 122 (the housing model), about a third; cyclic reduction is 8.1 and 26.5 ms. Of one gradient of the log
+posterior (143 and 482 ms) the count is about 3%. A stand-in for the count that costs nothing gave the same log
+likelihood and the same order of saving (a gradient 3 to 6% faster, a likelihood value 7 to 12%), and a stand-in that
+puts every root inside made the likelihood minus infinity, so the stand-ins were in use. The earlier 85 to 90% came
+from batches of 100 solves of test systems at 40 and 80 variables (decisions 34 and 35's audit); why the share is
+smaller on these models was not looked into. Why keep the count: 3% is below the run-to-run variation of an
+estimation; "every solution explodes" and "more than one stable solution" mean different things to someone
+diagnosing a model; and one status for estimation with the full count kept for diagnosis would be two code paths to
+keep in agreement. Alternatives: the single status (not taken, for those reasons); counting roots only for the draws
+where cyclic reduction fails (not taken: the same second path, for less than the 3%).
+
+**119. Two bullets of parked item 2 are closed: the narrow peak in 20 dimensions, and SMC (2026-12-17; decided by
+Peter).** Neither had anything left to decide. (1) The narrow peak of two_peaks_d20 is beyond every method and beyond
+any search from prior draws (its catchment holds 1 in 9 x 10^13 prior draws: decision 42's evidence). That is a limit
+of searching from prior draws, not a defect to fix, and a run states its own limit (the smallest share of prior draws
+a missed peak could have, at the odds asked for). (2) SMC was removed by decision 104. The evidence that was kept
+only in the parked bullet, moved here: the test of whether ten times the particles would rescue it (2026-11-27) was 4
+independent runs of 20,000 particles each, pooled, with a convergence test across the runs (R-hat across runs below
+1.01, and the pooled mean's standard error, from the spread of the runs' means, at most 0.025 sd). It ran on the 7
+targets where SMC had failed at 2,000 particles (two peaks in 5 and 20 dimensions, funnel, hidden level with sampled
+shocks, Student t, mild banana in 10 dimensions, correlated normal with condition number 10,000), seeds 0 and 1,
+against the then default's runs in short-2. Criterion, fixed before running: no more confidently wrong runs and no
+fewer accurate runs than the default. Result over the 14 runs: SMC at ten times the particles accurate 3, flagged by
+its test 8, confidently wrong 3 (Student t seed 1, and two peaks in 20 dimensions twice); the default accurate 8,
+flagged 2, confidently wrong 4 (two peaks in 5 and in 20 dimensions). The errors did not shrink with the particles
+(the funnel's scale unknown off by 1.8 to 1.9 sd, the hidden level's noise size by 0.9 to 1.0 sd, Student t's spread
+65 to 80% too wide), so they came from SMC's moves, not from too few particles. Worth keeping from it: comparing
+independent runs caught 8 of its 11 wrong answers, including both two-peak runs in 5 dimensions that the default got
+confidently wrong. The test was a scratch script, not kept in the repo.
+
+**120. The sampler makes its steps smaller, once, when too many trajectories break down where the density is finite
+(2026-12-17; asked for by Peter after the benchmark rerun of that day; the numbers my proposal).** The rerun of the
+short and held-out suites with the current default (`benchmarks/samplers/results/short-5` and `held-out-3`: default
+method only, 2 seeds, one run at a time on 4 processors with 4 chains) was confidently wrong on 14 of 60 runs, 5 of
+them on the three banana targets (spread 4 to 36% too narrow; 1 of 6 banana runs accurate). The step size is tuned to
+one acceptance rate (0.8) for the whole posterior, and on a strongly curved posterior a step that suits most of it is
+too big for the rest: trajectories that head there break down, and chains that pass every convergence test have
+stayed out. Tuned to 0.9, 0.95 and 0.99 instead, the banana runs were accurate 3, 5 and 5 times of 6 (narrowest
+spread, average over the six: 0.81 at 0.8, then 0.89, 0.95 and 0.94), at 11 to 24, then 14 to 35, 17 to 38 and 26 to
+99 gradients a draw. The rule: where the caller has not set `target_acceptance` and the step rule follows trajectories,
+at each convergence check during sampling, if more than 1 in 500 of the kept draws' trajectories, and at least 10,
+broke down where the density is finite (`BROKEN_SHARE`, `BROKEN_COUNT`; the kind that reaches a point with no
+density says nothing about the step and is not counted), the acceptance aimed at is raised to 0.95
+(`RAISED_ACCEPTANCE`), the steps are tuned again over 75 scans (`RETUNE_WINDOW`), the draws so far are dropped and
+sampling starts again. Once only: 0.99 was no better on these runs at about twice the gradients a draw. The run says
+so (`status`; `smaller_steps` and `acceptance_target` in the diagnostics; a warm-up window "smaller steps"). The
+acceptance aimed at is a run-time argument of the compiled scan program, so raising it compiles nothing, and where
+the rule does not fire the draws are the same as before to the last bit (checked on a normal target). Why these
+numbers: among the 54 runs of the rerun that converged, the shares at 0.8 were 0.45 to 2.7% on the five wrong banana
+runs and at most 0.11% on the 46 runs the rule leaves alone; it also fires on three accurate runs (one banana, 1.9%;
+the hidden-level model with sampled shocks twice, 0.47 and 0.48%, where at 0.95 the spread of one seed went from
+0.912 of the truth to 0.985 and the gradients used were 21% fewer for one seed and 42% more for the other), which is 3
+of 40 accurate runs slowed. It is not a cure for everything that breaks trajectories: Brownian motion with unknown
+scales (5 and 8 broken of 13,660; wrong since November) has the same error at 0.95 and 0.99 (the mean of one unknown
+0.27 to 0.30 sd off in all four runs), cause unknown; and at 0.95 the banana spreads are still about 5% narrow on
+average. The threshold was chosen on the runs it is judged by, 2 seeds a target. Measured afterwards, the suites
+rerun with the rule (`short-6`, `held-out-4`): confidently wrong 13 of 60, from 14 (short 28 accurate, 8 confidently
+wrong, 2 not converged, as before; held-out 13, 5 and 4, from 12, 6 and 4), not the 10 or so the two-seed test had
+suggested. The rule fired on 10 runs: the six banana runs (two became accurate, one accurate run became wrong, three
+stayed wrong), the hidden-level model twice (accurate before and after, 36% and 78% more gradients, 2 s longer each)
+and two funnel runs with a ladder (not converged either way). Of the other 50 runs, 47 have the same draws as before
+and three stopped at their time limit after a different number of draws. Then 8 seeds a target on the three banana
+targets, 24 runs each way (`banana-seeds-2026-12-17`, scratch scripts kept with it): accurate 9 with the acceptance
+fixed at 0.8, 15 with the rule, 17 with it fixed at 0.95 from the start; the narrowest spread on average 0.88, 0.91
+and 0.92 of the truth. So raising it during the run gives about what raising it from the start gives, and that is less
+than the first six runs showed: the gym banana 1, 6 and 6 of 8, the mild banana 5, 7 and 7, but the strong banana 3, 2
+and 4, where smaller steps do not help and after the raise too few trajectories break down for anything to notice
+(spreads 0.74 to 0.89 in the six wrong runs). The rule costs no time on these targets (median 12 s a run against 14). Not done, and why: a check at the end of warm-up (the threshold was measured on
+sampling's counts, and nothing was measured for warm-up's); the three numbers as settings (a new setting changes the
+key of every stored run: `versions.run._settings`); raising the acceptance for every run (39 of the 60 runs had no
+broken trajectory at all, and smaller steps cost gradients on every model: 12 to 17% more for each effective draw
+on eight schools). Alternatives: a ladder whenever such trajectories persist (November's always-a-ladder default got
+4 of 4 banana runs right, at 8 to 12 rungs' work a draw); refusing "converged" while they persist (decision 113
+decided they are a warning, not a test). Tests: fast, on a banana and a funnel with fixed lengths (60 of 4,000
+trajectories broken, then 0; 161, then 48), and that a normal target's draws and a caller's own acceptance are left
+alone; medium, the benchmark's strong banana through `mcmc`.
+
+**121. Parked item 2 after the benchmark rerun: three bullets closed, one accepted as a limit (2026-12-17; decided by
+Peter).** The short and held-out suites were rerun with the current default (default method only, 2 seeds, one run at
+a time on 4 processors with 4 chains in 4 processes, the suites' own precision of 0.025): `short-5` and `held-out-3`,
+and with decision 120's rule `short-6` and `held-out-4`. November's runs (`short-4`, `held-out-2`) had one processor a
+run and, in the short suite, a default with always a ladder. Short suite, of 38: 28 accurate, 8 confidently wrong, 2
+wrong and reported not converged, in 33 minutes of runs (November: 28 accurate, 3 accurate but out of time, 3
+confidently wrong, 4 not converged, in 141 minutes). Held-out, of 22: 13, 5 and 4 with the rule (12, 6 and 4 without;
+November 7, 4 out of time, 5 and 6). Closed: (1) **long ladders from the prior.** A run with one peak no longer has a
+ladder (decision 82): normal_means_d50 and the two conjugate regressions, which reached 64 rungs and ran out of time
+or took 400 s in November, are accurate in 12 to 25 s; where the search found two peaks the ladders had 7, 10 and 16
+rungs and all six runs were accurate. (2) **The funnel.** All four runs (ours and Inference Gym's) are wrong and say
+not converged, as in November; that is the honest answer, and the cure is writing the model differently, which is
+the modeller's. A known limit, not a defect. (3) **The held-out check** with the current default is done (the figures
+above); the larger suites stay listed in the parked item. Accepted as a limit: (4) **a peak the search does not
+find.** The narrow peak of two_peaks_d5 and two_peaks_d20 is reached from fewer starting draws than the default
+search is asked to cover (1 in 100, 299 climbs), so it is not found, and the run converges on the other peak; its
+peak statement says what could have been missed, and a harder search is a setting. The benchmark counts those four
+runs as confidently wrong. What November's bullet asked (an early stop between peaks of unequal width) cannot arise
+until the peak is found, and stays in the parked item as untested. Also in the parked item: the two ladder questions
+as one bullet of low priority, and the five confidently wrong runs with no known cause.
+
+**122. The automatic number of processes is the number of cores, not of CPUs (2026-12-18; decided by Peter).** Many
+machines list two CPUs for each core, its two threads; this one has 8 CPUs on 4 cores. The sampler counted CPUs and
+ran 8 chains in 8 processes, two to a core, each at about half speed (a likelihood value of the housing model 0.275 s
+in a worker whose core's other thread was busy, against 0.148 s alone). The housing model's reproduction estimated
+both ways (2026-12-15 with 8 processes and an 8-hour limit; 2026-12-17 with 4 chains in 4 processes and a 14-hour
+limit, `results/housing_4_chains_2026-12-17`): warm-up 73 minutes with 8 and 44 with 4; the first answer after 3 hours
+50 and after 2 hours 27 (675 draws a chain both times; at least 2,254 and 1,428 effective draws); the later climbs 63
+s each and 71 s; peak memory 8.7 and 6.1 GB; in all, 8 hours with 51 of the 299 climbs unmade (about 54 minutes
+more), against 8 hours 17 complete. So fewer, faster chains get through warm-up sooner, which chains cannot share,
+and the climbs, which can be shared, lose about 13%. Now: `processes="auto"` is the number of cores the usable CPUs
+are threads of (`numerics.parallel.usable_cores`, from Linux's own list of the CPUs sharing each core; where the
+operating system does not say, every CPU counts as a core, as before), and `usable_cpus` lists CPUs on different
+cores first, so the processes land on different cores however the machine numbers its CPUs, also when the caller
+sets `processes` (which is taken as given: 8 here still gives 8). `replicas="auto"` follows as before: one for each
+process, at least 4. The hardware in a run's diagnostics says both counts. Thin evidence, stated: one run each way,
+and for roughly 80 minutes of the 4-process run other work shared its cores (which can only have slowed it).
+Alternatives: leave the count and set `processes=4` by hand on such machines (not taken: the default should not
+depend on knowing the machine); chains on cores and climbs on every thread (not taken: two pools for 13% on one
+part). Not rerun with it: the benchmark suites, whose runs of 2026-12-17 were each given 4 CPUs on 4 different cores,
+so they would run as they did.
+
+**123. Estimation of DSGE-sized models: the computing cost is paid; no cheaper filter, no other hardware (2026-12-18;
+decided by Peter; closes parked item 3).** Where it stands: one gradient of the housing model's log posterior costs
+0.43 to 0.48 s on one processor, and its estimation takes about 8 hours on this machine's 4 cores, complete (decision
+122 has the timings: the first answer after 2 hours 27 minutes, then the rest of the 299 climbs). Runs of this length
+are accepted, with a time limit long enough to let them finish (14 hours was given). Not taken: (1) the Kalman filter
+on only the states that carry something from one period to the next or that the data load on (74 of the housing
+model's 122; 31 ms in place of 96 ms of a 148 ms likelihood value, the same log likelihood to 2.6e-11; decision 83's
+note). It needs the solved model's contract to say which states those are, and the contract is not to be complicated
+for speed; the saving on a gradient was never measured. (2) A GPU, and SMC with fewer particles or moves, which the
+item listed when it was raised before stage 4: dropped from consideration (SMC is gone: decision 104). What was done
+for speed instead is decision 122 (cores, not threads).
+
+**124. No single optimisation layer: the searches are three different jobs, each with one shared mechanism (2026-12-18;
+decided by Peter; closes the review that was parked item 4).** The worry of 2026-11-27 was that searches and fixes had
+been added one problem at a time. Reviewed as a whole, what is in the code is three jobs. (1) **Solving a set of
+equations**: one Newton root-finder (`numerics.rootfind.find_root`), used for steady states, long-run values, the
+solve within a period of a step-forward model, and the shocks that make a scenario hold. (2) **Climbing to a peak of
+a posterior and proving it is one**: one climb (L-BFGS, then Newton steps, with a certificate), used for the
+sampler's starts and by the peak method (decision 90). (3) **The extremes of a quantity over rotations that satisfy
+restrictions**: the searches of `infer.identification`, used for ranges. Two more stand alone: the forward-looking
+solve's own iteration, which belongs to that equation's structure (decision 118), and Pathfinder, a library routine
+that gives starting points where no peak was certified. The three jobs share nothing an abstraction could hold: a
+square system with a root; an unconstrained maximum that needs a certificate; a constrained optimum on the rotations
+where every step must stay allowed. A layer under all of them would have one user for each of its parts. The first
+two jobs already have one mechanism with several users each, which is what the review was to check. Left as they
+are, and noted in the parked list: the ranges have three searches for one task, of which the barrier search may not
+be needed (one restriction set's evidence); and the peak search's code sits in the sampler's module.
+
+**125. A climb ends when it stops gaining and the Hessian agrees, with no limit on its steps; 69 climbs by default
+(2026-12-19; decided by Peter: the stopping rule "should be based on whether or not we have hit an approximate
+plateau/peak", with no maximum number of steps, and "a better than even chance of 'finding' a 1 in 100 peak").**
+*What was wrong.* The climb walked uphill with a library routine written for another purpose, and we had set only
+its step limit (200). Its own stopping rule was left at its default: stop when one step gains less than 1e-5 of the
+size of the log density. On the housing model (log density about -5,000 to -9,000) that ended a walk as soon as one
+step gained less than about 0.05, far below the peak, and the Newton steps that followed (at most 5, each needing a
+Hessian that costs as much as 120 gradients) could not make up the distance: of 16 climbs from prior draws, 11 ended
+at a certified peak. A second cause was found in the same measurements: some walks take a step that gains exactly
+nothing on a steep slope, and wiping the walk's memory of past steps often gets them moving.
+*The climb now* (`_climb` in `infer/mcmc.py`). (1) **Walk** uphill on gradients (L-BFGS, now from Optax directly), with
+no limit on the steps. The walk is flat when 5 steps together gain less than 0.01 of log density (an absolute amount:
+0.01 changes no posterior, whatever the size of the log density). Once flat, it goes back to its highest point, wipes
+its memory and walks on; if the 5 steps after that gain as little, the walk is over. (2) **A walk that ends at a peak
+already certified ends there**, with no Hessian: within 0.1 of that peak in log density, both as measured and as that
+peak's normal approximation gives for the distance. (3) Otherwise **the Hessian decides**. If the density falls in
+every direction, Newton steps are taken until the certificate of decision 90 is met (the tolerance, 1e-8, is
+unchanged). If it does not, the climb steps off along the Hessian's own directions and walks on; if no such step
+gains, it ends, not certified. (4) Newton steps obey the walk's rule too: 5 that together gain less than 0.01 without
+meeting the certificate end the climb, not certified. This was found on the stage 6 demonstration, where on two of the
+101 parts the density rises for ever, ever more slowly, as one coefficient runs off; the Newton steps followed that
+ridge until the time ran out, which the old limits on their number had hidden.
+*How long, and how many.* The time limit of the run is the only cap (decision 114): the climb is a program that can
+be stopped and resumed, called for about 10 seconds at a time, and the deadline is looked at between calls. One climb
+for each process is made before the chains start, as before. After the first answer, climbs go on until 69 are made:
+enough that a peak reached from 1 in 100 starting points is found with probability one half (0.99^69 < 0.5). Both
+numbers stay the caller's (`smallest_peak`, `miss_probability`); 0.05 gives the 299 of before. The peak method has the
+same default. No time allowance is given to the later climbs: they are made, or the time limit stops them, and the run
+says which. *A guard*: a climb that has done 5 times the work of the typical climb on this model is set aside, counted
+as made and not certified, and the run says how many were. Work is counted in evaluations of the density, not in
+seconds, so that the same run gives the same result on a busy machine. The guard needs one finished climb to compare
+with, so the first climb of a run with one process has none.
+*What else changed.* The sampler's climbs now leave a point where the density does not fall in every direction (only
+the peak method's did; its option `through_saddles` is gone). A time limit that passes before any climb ends leaves
+no climb at all, where the step limit used to return whatever point had been reached: the run then says "no climb of
+the peak search ended in the time it had", and the peak method refuses. `optax` is a direct dependency.
+*Measured.* Housing model, the same 16 prior draws, 4 processes: 15 end at a certified peak (11 before), in 1,901 s
+(3,778 s before); the same two peaks are found, and 10 of the 12 climbs made with a peak known needed no Hessian. The
+stage 6 demonstration's peak method reproduces its coefficients as before. Sampler benchmark, default method: short
+suite 28 accurate, 8 confidently wrong, 2 not converged of 38 (the same counts as before; 4 runs changed side, 2 each
+way, each ending within 0.035 of the limit it crossed); held-out suite 14, 4 and 4 of 22 (13, 5, 4 before; one run
+changed side). The suites took 33 and 78 minutes (33 and 84 before).
+*Not taken.* Accepting the first Hessian that shows a peak as the certificate (it would save two of three Hessians
+for a peak found for the first time; set aside until the cost of the weaker check is known). A share of the run's
+time for the later climbs. Any limit on the number of steps. What the measurements left open is in the parked list
+(items 5 and 10).
+
+**126. A climb pinned against the edge of the region where the density is finite is named as that, and the climb is
+not changed (2026-12-19; decided by Peter: "no change to the climb, just notify").** *What was found.* On the housing
+model 1 climb in 16 from prior draws ended 2,583 below the main peak in log density, not certified. At the point where
+it ends the model has one stable solution, and a move of 1e-12 uphill gives a model with many, where the likelihood is
+minus infinity: the point lies against the edge of the region where the model has a solution, and the density is
+still rising towards the edge (slope 1,800). The cash-rate rule's response to inflation there is 1.0007, where the
+prior is centred on 1.5 and the main peak has 1.54, which suggests (not checked further) that the edge is where the
+rule stops responding to inflation more than one for one. Every direction the climb tries has a part that leads through the edge, so every trial point has no
+density: the walk's steps gain nothing (and are slow, up to 50 trial points each), and so does the step that uses the
+Hessian. A plain uphill step halved 40 times gains nothing either. The point is not the highest along the edge: with
+the unknowns that lead through the edge held, a step along the slope in the others gains 450. On the straight line to
+the main peak the model has a solution all the way, and the density first falls by 390. *What is done.* The step that
+uses the Hessian, when it finds no step, looks at its shortest trial step: if the density is not finite there, the
+climb's end is "at an edge" (`AT_EDGE`). The search counts such climbs (`at_edge` in its summary) and the run's
+statement says "N climb(s) ended at an edge of the region where the density is finite (for instance where the model
+stops having a solution), not at a peak". Such a climb counts as made and is not certified, as before. *Not done.*
+Sliding along the edge (dropping from a step the part that leads through it). It would get this climb moving, at
+the price of a second kind of step, for a point that carries no probability; to take up if such climbs prove common
+on other models (parked item 5).
