@@ -138,7 +138,7 @@ Import rules, checked automatically: `numerics` and `dist` import nothing else o
 
 Each stage lists the *general* capabilities it adds. A demonstration is accepted when its replication test passes and every new capability has its second, different-family test.
 
-**Order (agreed 2026-12-01).** After stage 4 comes stage 6, then stage 7: the microdata demonstration (stage 5) is off the main path, kept for later. The general approach to sampling and estimation (parked items 2, 4, 5, 6, 9 and 10: the default sampler, the optimisation methods, the peak search, the review of 2026-11-30) is taken up after the demonstrations, not before; until then they run on the defaults of decisions 79 to 83.
+**Order (agreed 2026-12-01).** After stage 4 comes stage 6, then stage 7: the microdata demonstration (stage 5) is off the main path, kept for later. The general approach to sampling and estimation (parked items 2, 4, 5, 6, 9 and 10: the default sampler, the optimisation methods, the peak search, the review of 2026-11-30) is taken up after the demonstrations, not before; until then they run on the defaults of decisions 79 to 83. That work began on 2026-12-12: its status is under "After the demonstrations", below stage 7.
 
 ### Stage 0: foundations, before any demonstration
 
@@ -250,7 +250,7 @@ Accepted when: both published models are reproduced and the step from one to the
   size of 400. With that default the housing model's mutatis version converged in 2 h 40 min on this machine (8 chains on 4
   cores; 27 min of it the peak search, 71 min warm-up, 62 min sampling): 2,400 draws, R-hat at most 1.009, smallest bulk
   effective sample size 2,070, no divergences, 13 to 16 gradients a draw throughout. Its posterior is not the authors'
-  (parked item 7). Not yet done: the sampler benchmark suites rerun with these changes (left for the sampling discussion).
+  (parked item 7). The sampler benchmark suites were rerun later (2026-12-17 and 2026-12-19: "After the demonstrations", below).
   The base model's estimation: done 2026-12-01, below.
 - Agreed 2026-12-01, what "reproduced" means for the two models. The base model (its code is not public; our data have
   substitutes and ten more years of revisions, decision 74): each posterior mean the paper prints (its Tables 3 and 4) lies
@@ -323,7 +323,7 @@ Accepted when: both published models are reproduced and the step from one to the
     housing model's long-run blocks, inside its test (decision 67). The base model's data use substitutes for series that are
     not public (decision 74), which is a property of the data manifest, not code.
   - Left open by the stage: why the mutatis version's posterior is not the reproduction's (parked item 7); the base model's 13 unexplained differences (parked item 8); the sampler's silence when
-    trajectories leave the solvable region (parked item 9); the sampler benchmark suites, not rerun since decisions 79 to 83.
+    trajectories leave the solvable region (parked item 9; since stated by every run, decision 113); the sampler benchmark suites, not rerun since decisions 79 to 83 (rerun since: "After the demonstrations", below).
 
 ### Stage 5: a block estimated from microdata (demonstration 4): for later, not on the main path
 
@@ -414,9 +414,28 @@ Accepted when (fixed 2026-12-03 before anything was run): (1) one scenario file 
 - The world block without habit, as a step after housing (2026-12-07; converged, 3,600 draws, 1 divergence, one peak from 16 starts): the lowest output response to the one-quarter rise goes from -0.44 in quarter 6 to -0.49 in quarter 5, and is back to half of that by quarter 20; inflation's goes from -0.24 to -0.28 in quarter 4. With the cash-rate path held the same, output's lowest is -0.705 in quarter 4 and inflation's -0.39. So the mismatch costs the fit a great deal and moves the flagship answer by about a tenth. Two parameters move by more than one posterior standard deviation, by 7.6 and 4.3 of them (`phitilde` from 0.078 to 0.302, `rho_psi` from 0.775 to 0.658); why those two is not explained.
 - Discounted expectations at home as a step after the world block without habit (2026-12-08; not converged: the 16-hour limit, 1,104 draws a chain, R-hat 1.031, smallest effective sample size 294, 546 divergences, one peak from 407 starts). The factor is 0.49 (0.35 to 0.64), as it was with the world habit in place, and the response is as strange: GDP does not turn back within 20 quarters (-0.96 at quarter 20 in experiment A and -0.57 in experiment B, still falling in both), year-ended inflation is lowest at -0.22 in quarter 11 in experiment A, and the cash rate after the one-quarter rise is still 0.45 in quarter 8 (0.13 in the rational version). So the world block's habit was not behind the home-only result. Many parameters move far from the rational version's (`b` from 0.89 to 0.58, `investment_supply.phik[h]` from 4.2 to 0.4, `slope_pi_w[z]` from 0.12 to 0.58); the reading, not tested, is that the discount takes the place of the model's other sources of sluggishness. Not a result to report. The report of this run's 8,832 draws ran out of memory when every draw's scenario was computed at once (about 39 GB); quantities are now computed 500 draws at a time.
 
+### After the demonstrations: the sampler, the peak search and the parked questions (in progress)
+
+The general approach to sampling, optimisation and estimation, set aside on 2026-12-01 until the demonstrations were done. It adds no demonstration; what it changes is how every one of them is estimated. The reasons and the measurements are in the decisions named.
+
+- **One sampler, with settings (2026-12-12 and 13).** Sequential Monte Carlo and the method `nuts` are gone: the general sampler is the one sampling method, and what distinguished the others are its settings (decisions 104 and 106). Restrictions are met by keeping the draws where they hold (decision 105). Settings can be given on the command line; the sampler's fixed numbers became settings, among them how strict the convergence tests are and how hard the peak search looks; a value a setting cannot take is one error, raised before anything is estimated (decisions 107 and 110 to 112). A run's parameters are summarised from its draws themselves (decision 108), and how the work is spread over the machine is not part of a run's key (decision 109).
+- **What a run tells its user (2026-12-15).** Trajectories that break down are a warning the run states, told apart by whether they broke where the density is finite or at its edge (decision 113). A first answer comes as soon as possible, is shown and stored while the run goes on, and the rest of the time limit goes to what gives confidence in it; the time limit is the one cap on effort (decisions 114 and 115).
+- **Rotations (2026-12-16).** A rotation with a prior is drawn apart from the sampler, as one without a prior already was; ranges by a sampler work through the run command (decisions 116 and 117).
+- **The parked questions, one at a time (from 2026-12-17; [docs/design/parked.md](docs/design/parked.md)).**
+  - Item 1, how the forward-looking solve reports failure: closed; the count of roots is kept (decision 118).
+  - Item 2, the default sampler: rewritten after the benchmark was rerun. The sampler now makes its steps smaller, once, when too many trajectories break down where the density is finite (decision 120); the other points are closed or accepted as limits (decisions 119 and 121).
+  - Item 3, computing power: closed. The automatic number of processes is the number of cores, not of CPUs (decision 122); for models the size of the housing model the computing cost is paid, with no cheaper filter and no other hardware (decision 123).
+  - Item 4, the review of the optimisation methods: closed, with no single optimisation layer; two tidy-ups remain (decision 124).
+  - Item 5, the peak search: the climb was rebuilt (decision 125). Its walk has no limit on its steps and is over when it stops gaining; the Hessian then decides; a walk that ends at a peak already certified needs no Hessian; 69 climbs by default, enough to find a peak reached from 1 start in 100 with probability one half. A climb pinned against the edge of the region where the model has a solution is named as that (decision 126). On the housing model 15 of 16 climbs from prior draws now end at a certified peak (11 before), in half the time. What is still open is listed in the item.
+  - Items 6 to 10: not yet gone through.
+- **Where the sampler benchmark stands (2026-12-19, default method, 2 seeds; `benchmarks/samplers`).** Short suite: 28 runs accurate, 8 confidently wrong, 2 not converged, of 38. Held-out suite (Inference Gym targets the rules were never tuned on): 14, 4 and 4, of 22. Of the 12 confidently wrong runs, 4 are on the two targets whose narrow second peak the search does not find (accepted as a limit, decision 121), 2 on the heavy-tailed target, 1 on a curved one, 1 on the normal with widely differing scales, and 2 each on Brownian motion with unknown scales and on stochastic volatility (parked item 2).
+- **Not rerun since decision 125:** the estimations of the housing model and the base model (the stored runs were made with the climb of before), and the slow tests other than stage 6's.
+
 ### Stage 8: editing in the web app
 
 The editor issues edits from the fixed list. It adds no modelling capability.
+
+Not started; on pause while the parked questions are gone through.
 
 ## Risks, and the cheapest experiment for each
 
@@ -434,7 +453,8 @@ A thin core over existing permissively licensed libraries. Checked against each 
 
 | Need | Choice | Why, and what was found |
 |---|---|---|
-| Sampling | **BlackJAX** (Apache-2.0, active) | The gradient-based moves (NUTS and HMC), step-size tuning, Pathfinder and L-BFGS, which the general sampler is built from. Its sequential Monte Carlo was used until 2026-12-12 (decision 104) |
+| Sampling | **BlackJAX** (Apache-2.0, active) | The gradient-based moves (NUTS and HMC), step-size tuning and Pathfinder, which the general sampler is built from. Its sequential Monte Carlo was used until 2026-12-12 (decision 104), and its L-BFGS routine for the peak search's climb until 2026-12-19 (decision 125) |
+| The climb's walk | **Optax** (Apache-2.0, active) | L-BFGS with its line search, one step at a time, so that the climb's stopping rule is our own (decision 125). BlackJAX's routine is built on the same pieces |
 | Root finding | **Optimistix** with **Lineax** (Apache-2.0, maintained) | Root finding and least squares, with derivatives through the solution by default |
 | Linear forward-looking solve | **Our own**, in `numerics/` | JAX has no ordered matrix decomposition of the kind the standard algorithm uses, and its plain version has no derivatives. So this is written by us: solve the matrix equation by iteration, take derivatives through the equation it satisfies, and test against SciPy's standard routine as the reference |
 | Kalman filter | **Our own**, in `numerics/` | It is small and central, and must handle missing observations. dynamax (MIT) does not handle them; cuthbert (Apache-2.0) does but is at version 0.1. Both, and statsmodels, serve as references to test against |
