@@ -1916,7 +1916,7 @@ be needed (one restriction set's evidence); and the peak search's code sits in t
 plateau/peak", with no maximum number of steps, and "a better than even chance of 'finding' a 1 in 100 peak").**
 *What was wrong.* The climb walked uphill with a library routine written for another purpose, and we had set only
 its step limit (200). Its own stopping rule was left at its default: stop when one step gains less than 1e-5 of the
-size of the log density. On the housing model (log density about -5,000 to -9,000) that ended a walk as soon as one
+size of the log density. On the housing model's reproduction (decision 67; log density about -5,000 to -9,000) that ended a walk as soon as one
 step gained less than about 0.05, far below the peak, and the Newton steps that followed (at most 5, each needing a
 Hessian that costs as much as 120 gradients) could not make up the distance: of 16 climbs from prior draws, 11 ended
 at a certified peak. A second cause was found in the same measurements: some walks take a step that gains exactly
@@ -1947,7 +1947,7 @@ with, so the first climb of a run with one process has none.
 the peak method's did; its option `through_saddles` is gone). A time limit that passes before any climb ends leaves
 no climb at all, where the step limit used to return whatever point had been reached: the run then says "no climb of
 the peak search ended in the time it had", and the peak method refuses. `optax` is a direct dependency.
-*Measured.* Housing model, the same 16 prior draws, 4 processes: 15 end at a certified peak (11 before), in 1,901 s
+*Measured.* The housing model's reproduction, the same 16 prior draws, 4 processes: 15 end at a certified peak (11 before), in 1,901 s
 (3,778 s before); the same two peaks are found, and 10 of the 12 climbs made with a peak known needed no Hessian. The
 stage 6 demonstration's peak method reproduces its coefficients as before. Sampler benchmark, default method: short
 suite 28 accurate, 8 confidently wrong, 2 not converged of 38 (the same counts as before; 4 runs changed side, 2 each
@@ -1960,13 +1960,13 @@ time for the later climbs. Any limit on the number of steps. What the measuremen
 
 **126. A climb pinned against the edge of the region where the density is finite is named as that, and the climb is
 not changed (2026-12-19; decided by Peter: "no change to the climb, just notify").** *What was found.* On the housing
-model 1 climb in 16 from prior draws ended 2,583 below the main peak in log density, not certified. At the point where
+model's reproduction (decision 67) 1 climb in 16 from prior draws ended 2,583 below the main peak in log density, not certified. At the point where
 it ends the model has one stable solution, and a move of 1e-12 uphill gives a model with many, where the likelihood is
 minus infinity: the point lies against the edge of the region where the model has a solution, and the density is
 still rising towards the edge (slope 1,800). The cash-rate rule's response to inflation there is 1.0007, where the
 prior is centred on 1.5 and the main peak has 1.54, which suggests (not checked further) that the edge is where the
-rule stops responding to inflation more than one for one. Every direction the climb tries has a part that leads through the edge, so every trial point has no
-density: the walk's steps gain nothing (and are slow, up to 50 trial points each), and so does the step that uses the
+rule stops responding to inflation more than one for one. Every direction the climb tries has a part that leads
+through the edge, so every trial point has no density: the walk's steps gain nothing (and are slow, up to 50 trial points each), and so does the step that uses the
 Hessian. A plain uphill step halved 40 times gains nothing either. The point is not the highest along the edge: with
 the unknowns that lead through the edge held, a step along the slope in the others gains 450. On the straight line to
 the main peak the model has a solution all the way, and the density first falls by 390. *What is done.* The step that
@@ -1977,3 +1977,188 @@ stops having a solution), not at a peak". Such a climb counts as made and is not
 Sliding along the edge (dropping from a step the part that leads through it). It would get this climb moving, at
 the price of a second kind of step, for a point that carries no probability; to take up if such climbs prove common
 on other models (parked item 5).
+
+**127. The mutatis version of the housing model has a different posterior from the authors', and that is recorded as a
+finding, with nothing further to do (2026-12-19; decided by Peter: "We get a different answer by (I would argue) solving
+the thing more properly. Just write it up and move on"; closes parked item 7).** *What stands.* The reproduction (the
+authors' fixed long-run values, decision 67) is the authors' model across the whole posterior (decision 85), so the
+claim "reproduced" rests on it. The mutatis version differs from it in one thing, that it solves the long run exactly at
+every draw, and its posterior differs for 7 of 58 parameters: the technology shocks of three sectors are larger and much
+less persistent, and one price slope is smaller. That difference is reported beside the reproduction as a finding of the
+demonstration, and the flagship uses the mutatis version. *What is and is not claimed.* Claimed: the two versions are
+the same model but for the long run; the mutatis version is the one whose long run meets its own targets; near its peak
+it fits the data better than the authors' model does at the authors' mode (log likelihood -4,880.9 against -4,909.7).
+Not claimed: that the mutatis version's answer is the better description of the economy. Peter's reading (2026-12-19):
+the authors' answer is the more believable one, but it is reached only with long-run values that miss their own targets,
+and an answer that rests on a convenience of the estimation is itself in question; that the consistent estimation gives
+a less believable answer calls the model into question, not the estimation. *Does it matter for the flagship's question?
+Hardly (checked 2026-12-19 on the two stored runs, through the generic report: the mutatis version's 2,400 draws and the
+reproduction's 2,700).* The response to a cash-rate rise is nearly the same at the two answers. One quarter 1 percentage
+point higher, then the rule: output's lowest point is -0.44% in quarter 6 at ours (68% of draws from -0.52 to -0.36) and
+-0.41% in quarter 5 at the authors' (-0.46 to -0.33); year-ended inflation's is -0.24 points in quarter 4 at ours (-0.27
+to -0.19) and -0.28 at the authors' (-0.33 to -0.23). The same four-quarter path: output -0.61% against -0.59%,
+inflation -0.32 against -0.38, all in quarter 4. Each difference is within about one posterior standard deviation; ours
+has output coming back more slowly (-0.26% against -0.19% in quarter 20 after the one-quarter rise). So the two answers
+disagree about the technology shocks and not about what a cash-rate rise does. Technology shocks that large and that
+short-lived may be taking up noise in the data, and why the exact long run moves these parameters is not known. *Not
+done, and not needed for the framework:* which data series the large technology shocks explain at each answer; the model
+estimated again with manufacturing's measurement error (fixed at 0.354 by the authors) given a prior, to see whether its
+technology shock shrinks back; whether the authors' own posterior has a second peak. *The record, as it stood in the
+parked list.* The mutatis version solves the long run exactly at every draw (decision 67); the authors used fixed
+long-run values that miss their targets. At the authors' mode the log likelihood is -4,909.7 in the reproduction and
+-5,004.1 in the mutatis version (already in decision 67). New: the mutatis version's posterior then peaks somewhere
+else. Its main peak (log density -5,101.99 in the sampler's coordinates, certified, reached by climbs from three chains)
+has technology shocks 3 to 11 times larger than the authors' mode and much less persistent (the second sector's: size
+6.6 against 0.57, persistence 0.21 against 0.98; `pricing.slope_pi[m]` 1.6 against 9.2); there the mutatis version's log
+likelihood is -4,880.9 and the reproduction's -4,925.4 (both at a chain's mean near the peak). A second certified peak,
+47 lower (-5,149.20), has the authors' kind of answer (size 0.69, persistence 0.96); by the normal approximation at each
+peak it holds about e^-46 of the probability. The changed default's search (16 climbs from prior draws, 15 certified)
+ended at the main peak 11 times, at -5,149.20 3 times and at a third point, -5,126.33, once (share about 4e-12). It did
+not count -5,149.20 as a separate peak: at 20 points on the straight line from it to a higher peak the density never
+fell more than 2 below it. So it is a low bump with a small barrier on that line, which should not hold a sampler, but a
+single climb, as the authors ran, ends there about 1 time in 5 from prior draws. In the reproduction, a climb from the
+mutatis version's main peak rose from -5,152.2 to -5,109.3, 8 below the authors' peak (-5,101.2) and up to 7 standard
+deviations from it, and was not certified a peak (one direction still curves upward): a second peak or a slope back to
+the authors' peak, not known which. Chains started only at the mode, as the authors ran, could not show either. Compared
+2026-12-01, parameter by parameter, with the authors' stored chains (second half of each, 50,000 draws): our draws on
+the reproduction (368, started at the authors' mode) have means within 0.35 of the authors' posterior standard
+deviations for every parameter (median 0.07), so the reproduction is their model across the posterior, not only at the
+mode; its `rho_a[m]` has a thin tail down to 0.18 that their chains do not have (theirs stop at 0.78). The mutatis
+version's posterior (the converged default run, 2,400 draws) is within 1.4 of those standard deviations for 51 of 58
+parameters; the other 7 are the technology shocks of three sectors and one price slope: sizes 3.9, 6.6 and 8.8 against
+1.4, 0.7 and 3.8 (non-traded, manufacturing, housing), persistence 0.37, 0.20 and 0.57 against 0.72, 0.96 and 0.71, and
+`pricing.slope_pi[m]` 1.6 against 9.3; commodities' are unchanged. Why the exact long run moves these is not known.
+Added 2026-12-03 (decision 85): the reproduction's full run, compared with the authors' chains, differs in the tails of
+three parameters (`rho_a[m]`, `sd_a[m]`, `sd_xi_house`) and nowhere else, and its density equals Dynare's at their
+draws: the thin tail above is real (2.5% of draws below 0.7) and their chains do not reach it. Whether it holds a peak
+of its own was not checked: the search's first climbs ended twice at a point 5 below the main peak, which its valley
+test joined to the main peak.
+
+**128. The base model's differences from its paper are recorded as not reproduced, cause not established, and the
+question is closed until the paper's data or code are to hand (2026-12-19; decided by Peter; closes parked item 8).**
+Decision 84 already records the base model as estimated and compared, not reproduced. What could still be done was
+weighed. (1) The paper's data or code from its authors: the one thing that would settle it, and not something the
+project can do by itself; the question is to be opened again if either is obtained. (2) The foreign series rebuilt
+closer to the paper's: not taken up, because on the same team's later data sheet the largest difference stayed (the
+foreign price slope 0.60 against the paper's 3.79), so data nearer the paper's did not bring it back. (3) Our own
+machinery: checked on the housing model, whose reproduction has Dynare's density at the authors' own draws (decision
+85), so the solve and the likelihood are right on a model of this family. That leaves the paper's data and the equations
+its appendix leaves out. *The record, as it stood in the parked list.* Estimated jointly on our reassembled data, 13 of
+the 45 posterior means the paper prints are outside our central 80% interval (turned around, our mean is inside the
+paper's printed 90% interval for 37 of 45). Foreign block, paper against ours: the foreign price slope `kappa_star` 3.79
+against 0.50; the foreign inflation shock's size 0.20 against 0.33; the trend growth shock's size `sd_mu` 0.15 against
+0.32; `rho_xi_star` 0.98 against 0.95 (the paper's 0.98 is outside its own printed interval, 0.93 to 0.97: a misprint);
+`rho_r_star` 0.93 against 0.96; `rho_e_star` 0.33 against 0.21; `rho_deltay_star` 0.13 against 0.20; `sd_p_star_z` 5.70
+against 5.11. Domestic block: the public demand shock's size `sd_g` 2.20 against 1.73; the non-traded price slope 0.28
+against 0.09; the policy response to output growth 0.05 against 0.01 and to output 0.12 against 0.21; the non-traded
+price shock's size 0.22 against 0.27. The first three are 4 to 12 of our standard deviations away, the rest 1.5 to 3.
+Tested, each with a converged run of the default sampler or a direct check (all in scratch, 2026-12-01 and 02): (a) the
+paper's second stage, the 14 foreign parameters held at its printed means: the same five domestic exceptions, with the
+same values (26 of 31 inside), so they are not a knock-on from the foreign block; (b) the paper's first stage, the
+foreign block on the four foreign series alone: 8 of 14 still outside, `kappa_star` 0.42 (10% to 90%: 0.13 to 0.80), so
+estimating in two stages against jointly does not explain the foreign exceptions; (c) the foreign price equation against
+the paper's (36) and (A34): identical, with the division by 100; (d) the base model on the housing paper's data sheet
+(the same team's, a later vintage, 1992Q2 to 2013Q4, each measurement error again 10% of its series' variance): worse,
+27 of 45 inside, because that sheet's series are not the paper's either (its foreign inflation is far smoother than
+ours, correlation 0.27 with ours, and its public demand growth has a spread of 1.59 against our 2.44, correlation 0.28);
+there `kappa_star` is 0.60, the foreign inflation shock 0.06 and `sd_g` 1.16, so the estimates move by several standard
+deviations with the data; (e) the national accounts as released in March 2014 against the June 2026 release we use:
+public demand growth, built as the paper's Appendix B says, has the same spread in both (2.44 and 2.47) though the two
+correlate only 0.58 quarter by quarter, so revisions do not obviously explain `sd_g`: the paper's 2.20 with its
+persistence of 0.35 implies a series with a spread near 2.8. Not ruled out: the paper's data (trading partners' GDP and
+its G7 inflation are not public; ours are G7 GDP and a consumer price index that is not seasonally adjusted); a
+difference between the paper's code and its printed equations (the appendix leaves equations out, and public demand's
+measurement equation is ours). To settle: the paper's data or code from its authors; failing that, the foreign series
+rebuilt closer to the paper's. The edit lists of runs (a), (b) and (d) are not in the repository: (a) fixes the 14
+parameters of the paper's Table 3 at its means; (b) removes the 13 domestic series and fixes the Table 4 parameters at
+its means; (d) is the housing demonstration's data manifest with the sample cut at 2013Q4.
+
+**129. The review of 2026-11-30 is closed; a run counts the trajectories stopped at the longest length allowed; the
+funnel shows what starting at a peak can cost (2026-12-19; decided by Peter; closes parked item 6).** *What the review
+left, and where it went.* Its cause (warm-up replacing a good shape by a collapsed one) was removed by decisions 79 to
+83; counting cores by decision 122; what the optimisation layer should be by decisions 124 and 125; the ladder stays out
+of the default unless separate peaks are found or the chains disagree (decision 82; Peter, 2026-12-17: a ladder every
+time "would waste a lot of compute"); that the collapsed shape was the main cause of the 8-hour run's failure can no
+longer be established and no longer matters. Three points were still live and are now in parked item 2: whether chains
+should start at a peak where the posterior is far from normal; the longest trajectory; and two costs of how scans are
+run. *The longest trajectory.* A NUTS trajectory doubles in length until it turns back, at most 10 times, so one draw
+costs at most 1,023 gradients (7 minutes on the housing model). The 10 was the library's default, never set by us; it is
+now our constant with the same value (`MAX_DOUBLINGS`). Some limit is needed, because a trajectory along a direction in
+which the density does not fall never turns back. A run now counts the trajectories that reached the limit
+(`trajectories_cut_off`) and says so in its status, since that was the symptom of the failure the review explained and
+no run reported it: their draws stand, but each cost 1,023 gradients and moved less far than it could have. *The funnel
+(benchmark target funnel_d10, 10 minutes a run, 4 chains).* The default starts its chains at the peak a climb finds. The
+funnel's peak is in its neck, 13 standard deviations of the first unknown from where the probability is: the chains
+stayed there (mean 13.3 standard deviations off, spread 0.07 of the truth or less), still in warm-up at the time limit
+with a 12-rung ladder added because they disagreed (R-hat 2.8), and 2,715 of their 10,400 trajectories were stopped at
+the longest length. Started from prior draws instead (two existing variants, with and without the ladder allowed, two
+seeds each), the chains reached sampling and nearly agreed (R-hat 1.02 to 1.04) but were not right either: 4 to 10% of
+trajectories broke down where the density is finite, one unknown's spread was 11 to 15% too small, and up to 8 million
+draws a chain gave an effective sample size of 60 to 310. So on the funnel the start at the peak turns a posterior the
+sampler handles badly into one it does not sample at all. Each run said it had not converged. What to do about it is not
+decided (parked item 2). *The record of the review, as it stood in the parked list.* Everything below was measured on
+the housing model (58 unknowns; one likelihood value 0.148 s, one gradient 0.431 s, on one CPU) with scratch scripts,
+not kept in the repo. What was changed afterwards is in decisions 79 to 83. **The cause: warm-up replaced a good shape
+by a collapsed one.** The sampler learned the posterior's shape as a full 58 x 58 matrix, separately for each chain,
+from each slow warm-up window alone (25 scans, then 50, 100, 200). 25 or 50 draws cannot determine 58 x 58 numbers: fed
+exact standard normal draws in 58 dimensions, the estimator collapsed 34 of 58 directions from 25 draws and 9 from 50,
+and the sampler then sees a posterior about 200 times longer than wide (6 from 100 draws, 3 from 200, 2 from 400). On
+the model, started at the peak with the curvature there as its shape, NUTS took about 13 gradients a draw for the first
+100 scans, then 1,023 (the most a trajectory may take) on most scans, from the scan after the first 25-scan window: 100
+scans in 15 minutes, the next 11 in 63. With the shape never replaced: 14 gradients a draw throughout. At 1,023
+gradients a draw the 50-scan and 100-scan windows alone take about 18 hours a chain. Stan's schedule (which this copies)
+was made for one scale per unknown, where 25 draws do. The sampler's tests did not show it: few unknowns, densities that
+cost microseconds. **What the sampler does once past that** (4 chains, 75 minutes on 2 cores each, about 25 of them
+compiling and starting): on the reproduction (the authors' posterior) 968 draws, bulk effective sample size 1,302 for
+the median unknown and 216 for the worst, R-hat at most 1.025; on the mutatis version 1,028 draws, 1,438 and 260, R-hat
+at most 1.021. In likelihood evaluations per effective draw (a gradient counted as 2.9): 30 for the median unknown and
+181 for the worst on the reproduction, against 270 and 2,411 for the authors' own chains (Dynare: the mode, then
+random-walk Metropolis from it, 2 chains of 50,000, about 2 hours in 2017; their chains by our tests: effective sample
+size 371 for the median unknown, 41 for the worst, R-hat 1.054). So on the same posterior gradients are about 9 to 13
+times cheaper per effective draw. Both runs were handed the peak and its curvature. The changed default, which must find
+them, then estimated the mutatis version in 2 h 40 min (8 chains on 4 cores: search 27 min, warm-up 71, sampling 62):
+2,400 draws, R-hat at most 1.009, smallest bulk effective sample size 2,070, no divergences, 13 to 16 gradients a draw
+throughout. **Pathfinder was a poor start here.** 35 minutes on 4 workers, and chains left at log densities of -5,318 to
+-7,229 where the settled level is about -5,130; its pooled variances also set the first scales. A climb to the peak from
+a chain's position took 9 to 14 minutes with compiling (most of it compiling) and the Hessian there 2 to 4. NUTS chains
+reached the settled level within about 10 scans all the same; three of four random-walk chains had not after 12,000
+proposals. **The mutatis version of the housing model has at least two peaks, and its main peak is not the authors'
+answer.** See decision 127. **The machine has 4 cores, not 8.** `lscpu`: 4 cores, 2 threads each; CPUs 0 to 3 share
+cores with CPUs 4 to 7. Eight workers do about 4 cores' work (a likelihood value cost 0.275 s in a worker with its
+sibling busy, against 0.148 s alone). Settled 2026-12-18 (decision 122): the sampler counts cores, so 4 replicas in 4
+workers here. **Starting costs that do not suit an expensive model.** The 200 prior draws tried for starting points are
+evaluated together in the main process (84 to 483 s). One scan cannot be interrupted (decision 78). Workers finish a
+call together, so every chain waits for the longest trajectory among them. Not established: that the collapsed shape was
+the main cause of the 8-hour run's failure (that run also paid for the search, Pathfinder and an 8-rung ladder, and
+could not be looked into while it ran). Questions for the discussion: what the optimisation layer should be (the climbs,
+their certificate, their budget, item 5); whether the start should be a climb at all for posteriors that are far from
+normal (the funnel, the bananas of item 2); whether the ladder should come back as the default where it is cheap
+(decision 82 took it out of the default); the most gradients a trajectory may take on an expensive model; counting cores
+instead of CPUs.
+
+**130. Draws are not biased where trajectories keep meeting the edge of the region with a density: checked on curved
+walls, and the question is closed (2026-12-19; decided by Peter, who agreed the test; closes parked item 9).** What was open after
+decision 113: a trajectory that reaches a point with no density is rejected, which should cost work and leave the draws
+right, but that had been checked only on a straight wall in one dimension (a truncated normal), and the edge of the
+region where a model has a solution is curved. The test
+(`test_draws_are_not_biased_where_trajectories_keep_meeting_a_curved_wall`, medium tier): a normal posterior in two
+dimensions cut off at a circle, three ways. The wall curves around the posterior and cuts off a tail (26% of the uncut
+normal); it bulges into the posterior (11%); the posterior is piled against it, with the highest density on the wall
+itself (81% cut off). The exact means and spreads are integrals in polar coordinates (checked against a formula to 12
+digits). The default sampler, run to a Monte Carlo error of 1% of a standard deviation: 47%, 27% and 76% of the
+trajectories met the wall, no draw was beyond it, and the means of x, y, x^2 and y^2 were all within 1.3 standard errors
+of the exact values (12 comparisons; 5 is the test's limit, so a bias of a twentieth of a standard deviation would
+fail). Not done, and not planned: the base model estimated again with a sampler that does not use trajectories; the toy
+has a known answer and far more draws against the wall, so it is the stronger check. *The record, as it stood in the
+parked list.* In every run of the base model that sampled the policy rule, about 1 draw in 9 to 1 in 5 was flagged as a
+divergence (264 of 2,400 jointly; 392 of 3,600 with the foreign block fixed; 494 of 2,400 on the housing paper's data
+sheet), and the run reported "converged" with no finding. Followed in scratch, on the run with the foreign block fixed:
+of 200 trajectories of 16 steps from posterior draws, at the sampler's step size, 40 broke, every one at a point where
+the solver reports many stable solutions, with the policy response to inflation between 0.75 and 0.98 (about 1.00 one
+step earlier, where the model still solved). The posterior reaches that edge (5% of our draws are below 1.04; the
+paper's own 5% bound is 0.99). The run of the foreign block alone, where that response is fixed, had none. A hard edge
+costs rejected trajectories and should not bias the draws, and each run passed its convergence tests; that there is no
+bias was not checked against a second sampler, and the joint run's divergences were not followed themselves. Settled
+2026-12-15 (decision 113): the sampler tells a trajectory that reached a point where the density is not finite from one
+that broke down where it is finite, and a run that has either says so in its status; neither counts against convergence.
+Still to settle: whether to check for bias at such an edge with a sampler that does not use trajectories.

@@ -12,7 +12,9 @@ warm-up finds separate peaks (decision 82).
   sampler watches the trajectories that break down where the density is finite (the other kind, which reach a point with
   no density, say nothing about the step). If at a convergence check they are more than 1 in 500 of the draws kept so
   far, and at least 10, the steps are tuned again to an acceptance of 0.95, which makes them smaller, the draws so far are
-  dropped, and sampling starts again; once only (decision 120). Each rung has a
+  dropped, and sampling starts again; once only (decision 120). A trajectory grows until it turns back, to at most
+  1,023 gradients (`MAX_DOUBLINGS`); a run counts those stopped at that length and says so, since each costs that much and
+  moves less far than it could have, which is what a step far too small for the posterior looks like. Each rung has a
   shape (the mass matrix), shared by the chains, which stretches the steps to the posterior's shape: a full matrix (scales
   and correlations) up to `dense_limit` unknowns, one scale per unknown above that. It is estimated again after each slow
   warm-up window from the draws of all the chains; a window too short to determine a full matrix adjusts the shape before
@@ -150,8 +152,12 @@ CPU_REPLICAS, ACCELERATOR_REPLICAS, MAX_PROCESSES = 4, 64, 64
 PATHFINDER_RUNS = 4           # Pathfinder runs for the replicas' starts, where no peak was certified to start from
 PATHFINDER_DRAWS = 200
 NEVER, BOTTOM, TOP = -1, 0, 1
-HELD, BROKE_INSIDE, BROKE_OUTSIDE = 0, 1, 2   # how a trajectory ended: it held together; or it broke down (a divergence) with the density finite
-                                              # along it, or by reaching a point where the density is not finite (as where a model has no solution)
+HELD, BROKE_INSIDE, BROKE_OUTSIDE, CUT_OFF = 0, 1, 2, 3   # how a trajectory ended: it held together; or it broke down (a divergence) with the density
+                                              # finite along it, or by reaching a point where the density is not finite (as where a model has no
+                                              # solution); or it held together and was stopped at the longest length allowed before it turned back
+MAX_DOUBLINGS = 10                            # a NUTS trajectory doubles in length until it turns back, at most this many times: 1,023 gradients for one
+                                              # draw at the most (the usual value, Stan's and BlackJAX's). Without a limit a trajectory that never turns
+                                              # back, as along a direction in which the density does not fall, would never end
 BROKEN_SHARE, BROKEN_COUNT = 1 / 500, 10      # the step is too big somewhere when more than this share of the kept draws' trajectories, and at least this many,
 RAISED_ACCEPTANCE = 0.95                      # broke down where the density is finite: it is then tuned again, to this acceptance (decision 120)
 RETUNE_WINDOW = 75                            # scans in which it is tuned again (the length of the window in which a step is first found)
@@ -1140,6 +1146,17 @@ def _steps_too_big(inside: int, trajectories: int) -> bool:
     return inside >= BROKEN_COUNT and inside > BROKEN_SHARE * trajectories
 
 
+def _cut_off_note(cut_off: int, trajectories: int) -> str | None:
+    """What a run says of the trajectories on the posterior that were stopped at the longest length allowed before they turned
+    back; None if none was. Their draws stand: the cost is work (1,023 gradients each) and draws that are closer to the
+    last than they could be."""
+    if not cut_off:
+        return None
+    return (f"{cut_off:,} of {trajectories:,} trajectories were stopped at the longest length allowed, {2 ** MAX_DOUBLINGS - 1:,} gradients, before they "
+            f"turned back ({cut_off / trajectories:.1%}): their draws stand, but each cost that much and moved less far than it could have, as when the "
+            "steps are far too small for the posterior")
+
+
 def _divergence_note(broke: int, outside: int, trajectories: int) -> str | None:
     """What a run says of the trajectories on the posterior that broke down (divergences), of which `outside` reached a point
     where the density is not finite; None if none broke. It is a warning about the posterior's shape there, not a
@@ -1281,6 +1298,7 @@ class _Record:
         self.ladder, self.count_divergences, self.limit = ladder, divergences, limit
         self.top, self.ell, self.index = [], [], []
         self.stride, self.scans, self.accept_sum, self.divergences, self.outside = 1, 0, 0.0, 0, 0   # outside: the divergences that are BROKE_OUTSIDE
+        self.cut_off = 0   # trajectories that are CUT_OFF
 
     def add(self, outs):
         for o in outs:
@@ -1294,7 +1312,8 @@ class _Record:
                 self.accept_sum = self.accept_sum + np.asarray(o["accept_prob"]).sum(axis=0)    # (replicas, rungs - 1)
             if self.count_divergences:
                 ended = np.asarray(o["divergent"])[:, :, -1].astype(int)
-                self.divergences, self.outside = self.divergences + int(np.sum(ended != HELD)), self.outside + int(np.sum(ended == BROKE_OUTSIDE))
+                self.divergences, self.outside = self.divergences + int(np.sum((ended == BROKE_INSIDE) | (ended == BROKE_OUTSIDE))), self.outside + int(np.sum(ended == BROKE_OUTSIDE))
+                self.cut_off += int(np.sum(ended == CUT_OFF))
             self.scans += top.shape[0]
         while self.limit is not None and sum(len(i) for i in self.index) > self.limit:
             self.stride *= 2
@@ -1352,7 +1371,7 @@ class _Sampler:
 
     def _move(self, key, z, beta, step_size, inv_mass, single: bool):
         """One scan of the step rule at one rung. Returns the new position, the acceptance rate, how the trajectory ended
-        (`HELD`, `BROKE_INSIDE` or `BROKE_OUTSIDE`), and the number of gradient and density evaluations. `inv_mass` is a
+        (`HELD`, `BROKE_INSIDE`, `BROKE_OUTSIDE` or `CUT_OFF`), and the number of gradient and density evaluations. `inv_mass` is a
         vector (one scale per unknown) or a full matrix."""
         log_density = self._tempered(beta, single)
         if self.step == "random_walk":
@@ -1371,7 +1390,7 @@ class _Sampler:
             return z, jnp.mean(alphas), jnp.array(HELD), jnp.array(0), jnp.array(self.random_walk_steps + 1)
         state = blackjax.nuts.init(z, log_density) if self.step == "nuts" else blackjax.hmc.init(z, log_density)
         if self.step == "nuts":
-            state, info = blackjax.nuts.build_kernel()(key, state, log_density, step_size, inv_mass)
+            state, info = blackjax.nuts.build_kernel()(key, state, log_density, step_size, inv_mass, MAX_DOUBLINGS)
             ends = jnp.stack([info.trajectory_leftmost_state.logdensity, info.trajectory_rightmost_state.logdensity])   # a trajectory that breaks ends at the point where it broke
         else:
             k_length, key = jax.random.split(key)
@@ -1379,7 +1398,8 @@ class _Sampler:
             state, info = blackjax.hmc.build_kernel()(key, state, log_density, step_size, inv_mass, length)
             ends = info.proposal.logdensity
         rate = jnp.where(jnp.isnan(info.acceptance_rate), 0.0, info.acceptance_rate)
-        ended = jnp.where(info.is_divergent, jnp.where(jnp.all(jnp.isfinite(ends)), BROKE_INSIDE, BROKE_OUTSIDE), HELD)
+        cut_off = (info.num_integration_steps >= 2 ** MAX_DOUBLINGS - 1) if self.step == "nuts" else False   # every doubling made, and the last did not end it
+        ended = jnp.where(info.is_divergent, jnp.where(jnp.all(jnp.isfinite(ends)), BROKE_INSIDE, BROKE_OUTSIDE), jnp.where(cut_off, CUT_OFF, HELD))
         return state.position, rate, ended, info.num_integration_steps + 1, jnp.array(0)
 
     # one chunk of scans, all replicas and rungs ------------------------------------------------------------------------
@@ -1706,7 +1726,8 @@ class _Sampler:
             if keep_ladder:
                 ladder = Ladder(np.asarray(betas), record.ratios()[:, :n], self.reference.name)
         note = _divergence_note(record.divergences, record.outside, record.scans * R)
-        status = rule.status(verdict, phase, record.scans) + (f"; {note}" if note else "")
+        cut_note = _cut_off_note(record.cut_off, record.scans * R)
+        status = rule.status(verdict, phase, record.scans) + (f"; {note}" if note else "") + (f"; {cut_note}" if cut_note else "")
         if smaller is not None:
             status += (f"; the steps were made smaller (tuned to an acceptance of {smaller['acceptance']:g}) after {smaller['broke']:,} of the first "
                        f"{smaller['of']:,} trajectories broke down where the density is finite, and those draws are not used")
@@ -1718,6 +1739,7 @@ class _Sampler:
                           "reference": self.reference.name if self.reference is not None else None, "swap_acceptance": swap_acceptance,
                           "round_trips": trips if n_rungs > 1 else None, "barrier": barrier, "divergences": record.divergences,
                           "divergences_outside": record.outside, "divergence_note": note, "smaller_steps": smaller,
+                          "trajectories_cut_off": record.cut_off, "cut_off_note": cut_note,
                           "acceptance_target": self.accept if smaller is None else smaller["acceptance"],
                           "gradient_evaluations": cost["gradients"], "density_evaluations": cost["densities"],
                           "step_sizes": np.asarray(step_size), "mass_matrix": "full" if self.dense else "diagonal",

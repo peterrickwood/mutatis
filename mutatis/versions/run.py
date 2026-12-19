@@ -91,7 +91,7 @@ def summarise(problem, posterior: Posterior, key, report=(), by_draw: dict | Non
                 for label, value in zip(_element_labels(name, info.axes, problem.system.sets), np.asarray(at_peak[name]).reshape(-1)):
                     summary["parameters"][label]["peak"] = float(value)
     summary["quantities"] = _summarise_quantities(problem, posterior, key, report, by_draw)
-    for name in ("plausibility", "max_rhat", "min_ess", "divergences", "divergences_outside", "divergence_note", "round_trips", "converged", "status", "findings",
+    for name in ("plausibility", "max_rhat", "min_ess", "divergences", "divergences_outside", "divergence_note", "trajectories_cut_off", "cut_off_note", "round_trips", "converged", "status", "findings",
                  "peak_search"):
         if name in posterior.diagnostics:
             summary[name] = posterior.diagnostics[name]

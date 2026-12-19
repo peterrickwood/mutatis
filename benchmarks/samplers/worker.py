@@ -28,7 +28,7 @@ from benchmarks.samplers import methods as m  # noqa: E402
 from benchmarks.samplers.metrics import accuracy, evidence_accuracy  # noqa: E402
 from benchmarks.samplers.targets import build  # noqa: E402
 
-DIAGNOSTICS = ("max_rhat", "min_ess", "min_tail_ess", "divergences", "divergences_outside", "smaller_steps", "acceptance_target", "rungs", "barrier", "round_trips", "replicas", "processes",
+DIAGNOSTICS = ("max_rhat", "min_ess", "min_tail_ess", "divergences", "divergences_outside", "trajectories_cut_off", "smaller_steps", "acceptance_target", "rungs", "barrier", "round_trips", "replicas", "processes",
                "gradient_evaluations", "density_evaluations", "converged", "status", "stopped_by", "phase", "findings", "reference",
                "step", "draws_per_chain", "starts_used", "peaks_found", "ladder_used", "ladder_reason", "escalated", "mass_matrix",
                "warmup", "timings", "draws_kept_per_chain", "thinned_by", "search", "peak_search")

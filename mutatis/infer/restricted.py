@@ -129,7 +129,7 @@ class RestrictedOthers:
         return out
 
 
-LIFTED = ("converged", "max_rhat", "min_ess", "divergences", "divergences_outside", "divergence_note", "round_trips", "findings", "peak_search")   # the sampler's account of itself that the result states as its own
+LIFTED = ("converged", "max_rhat", "min_ess", "divergences", "divergences_outside", "divergence_note", "trajectories_cut_off", "cut_off_note", "round_trips", "findings", "peak_search")   # the sampler's account of itself that the result states as its own
 
 
 def rotation_apart(problem, key, sampler, n_draws: int = 1000, report: tuple[str, ...] = (), max_tries: int = 10_000, **options):

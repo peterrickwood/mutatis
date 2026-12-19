@@ -242,7 +242,7 @@ Accepted when: both published models are reproduced and the step from one to the
   (about 30% slower gradients). The housing model's mutatis version, estimated with the general sampler on all 8 workers
   (2026-11-29, 8-hour limit; its first two runs ran out of memory), ran with flat memory but did not stop at its limit, and
   was stopped 1 h 55 min past it, probably still in its first warm-up window: the time limit is now checked between scans
-  (decision 78). Reviewed 2026-11-30 (parked item 6): warm-up was replacing the chains' shape matrix by one estimated from too
+  (decision 78). Reviewed 2026-11-30 (decision 129 has the review's record): warm-up was replacing the chains' shape matrix by one estimated from too
   few draws (25 or 50 for 58 unknowns), after which every draw took the most gradients allowed (1,023 against about 14).
   Changed (decisions 79 to 83): the shape is estimated from all chains together and only adjusts the old one when a window is
   short; chains start at the peaks the search certifies, with the curvature there as their first shape; the search is sized by
@@ -250,24 +250,24 @@ Accepted when: both published models are reproduced and the step from one to the
   size of 400. With that default the housing model's mutatis version converged in 2 h 40 min on this machine (8 chains on 4
   cores; 27 min of it the peak search, 71 min warm-up, 62 min sampling): 2,400 draws, R-hat at most 1.009, smallest bulk
   effective sample size 2,070, no divergences, 13 to 16 gradients a draw throughout. Its posterior is not the authors'
-  (parked item 7). The sampler benchmark suites were rerun later (2026-12-17 and 2026-12-19: "After the demonstrations", below).
+  (decision 127). The sampler benchmark suites were rerun later (2026-12-17 and 2026-12-19: "After the demonstrations", below).
   The base model's estimation: done 2026-12-01, below.
 - Agreed 2026-12-01, what "reproduced" means for the two models. The base model (its code is not public; our data have
   substitutes and ten more years of revisions, decision 74): each posterior mean the paper prints (its Tables 3 and 4) lies
   inside our central 80% interval, and every exception is listed and explained; the criterion was fixed before the model was
   first estimated. The housing model: the comparison with the authors' posterior uses the reproduction (their long-run
-  values); the mutatis version's different answer is reported beside it as a finding (parked item 7).
+  values); the mutatis version's different answer is reported beside it as a finding (decision 127).
 - Done 2026-12-01 and 02: the base model estimated and compared with its paper. Jointly, on our reassembled data, the default
   sampler converged in 51 minutes (45 unknowns; 2,400 draws, R-hat at most 1.009, smallest bulk effective sample size 743): 32
   of the paper's 45 printed posterior means are inside our central 80% interval, 13 outside (8 in the foreign block, 5 in the
-  domestic). The exceptions are listed in parked item 8 but not explained: three more runs and two checks ruled out estimation
+  domestic). The exceptions are listed in decision 128 but not explained: three more runs and two checks ruled out estimation
   in two stages against jointly (both ways), the foreign price equation's transcription, and the size of revisions to public
   demand, and the same team's later data sheet gave different estimates again; what is left is the paper's own data or code,
   which are not public. So the criterion above is not met, and by decision 84 the base model is recorded as estimated and
   compared, not reproduced: stage 4's "reproduced" rests on the housing model, whose reproduction matches the authors' stored
-  chains parameter by parameter (parked item 7), and the base model is the start of the edit path. Between 1 draw in 9 and 1
+  chains parameter by parameter (decision 127), and the base model is the start of the edit path. Between 1 draw in 9 and 1
   in 5 of these runs was flagged as a divergence without the sampler saying so: trajectories reaching the edge where the
-  policy rule responds too weakly to inflation for the model to have one stable solution (parked item 9).
+  policy rule responds too weakly to inflation for the model to have one stable solution (decisions 113 and 130).
 - Done 2026-12-02: the reproduction estimated with the default sampler and compared with the authors' stored chains
   (`test_the_reproductions_posterior_agrees_with_the_authors_chains`, slow; the rule is stage 2's, now shared as
   `tests/helpers.assert_posterior_matches`: every mean and standard deviation within 5 standard errors of the difference; the
@@ -322,8 +322,8 @@ Accepted when: both published models are reproduced and the step from one to the
   - Special cases: one, and outside the package. The reproduction puts the authors' stored long-run values in place of the
     housing model's long-run blocks, inside its test (decision 67). The base model's data use substitutes for series that are
     not public (decision 74), which is a property of the data manifest, not code.
-  - Left open by the stage: why the mutatis version's posterior is not the reproduction's (parked item 7); the base model's 13 unexplained differences (parked item 8); the sampler's silence when
-    trajectories leave the solvable region (parked item 9; since stated by every run, decision 113); the sampler benchmark suites, not rerun since decisions 79 to 83 (rerun since: "After the demonstrations", below).
+  - Left open by the stage: why the mutatis version's posterior is not the reproduction's (since written up as a finding, decision 127); the base model's 13 unexplained differences (closed as not reproduced, cause not established, decision 128); the sampler's silence when
+    trajectories leave the solvable region (since stated by every run, decision 113, and checked for bias, decision 130); the sampler benchmark suites, not rerun since decisions 79 to 83 (rerun since: "After the demonstrations", below).
 
 ### Stage 5: a block estimated from microdata (demonstration 4): for later, not on the main path
 
@@ -426,8 +426,11 @@ The general approach to sampling, optimisation and estimation, set aside on 2026
   - Item 2, the default sampler: rewritten after the benchmark was rerun. The sampler now makes its steps smaller, once, when too many trajectories break down where the density is finite (decision 120); the other points are closed or accepted as limits (decisions 119 and 121).
   - Item 3, computing power: closed. The automatic number of processes is the number of cores, not of CPUs (decision 122); for models the size of the housing model the computing cost is paid, with no cheaper filter and no other hardware (decision 123).
   - Item 4, the review of the optimisation methods: closed, with no single optimisation layer; two tidy-ups remain (decision 124).
-  - Item 5, the peak search: the climb was rebuilt (decision 125). Its walk has no limit on its steps and is over when it stops gaining; the Hessian then decides; a walk that ends at a peak already certified needs no Hessian; 69 climbs by default, enough to find a peak reached from 1 start in 100 with probability one half. A climb pinned against the edge of the region where the model has a solution is named as that (decision 126). On the housing model 15 of 16 climbs from prior draws now end at a certified peak (11 before), in half the time. What is still open is listed in the item.
-  - Items 6 to 10: not yet gone through.
+  - Item 5, the peak search: the climb was rebuilt (decision 125). Its walk has no limit on its steps and is over when it stops gaining; the Hessian then decides; a walk that ends at a peak already certified needs no Hessian; 69 climbs by default, enough to find a peak reached from 1 start in 100 with probability one half. A climb pinned against the edge of the region where the model has a solution is named as that (decision 126). On the housing model's reproduction 15 of 16 climbs from prior draws now end at a certified peak (11 before), in half the time. What is still open is listed in the item.
+  - Item 6, the review of 2026-11-30: closed (decision 129). A run now counts the trajectories stopped at the longest length allowed, 1,023 gradients. On the funnel, chains started at the peak do not leave its neck; what to do about a peak that is a poor place to start is open, in item 2.
+  - Items 7 and 8, the housing model's and the base model's differences from their papers: written up and closed (decisions 127 and 128).
+  - Item 9, whether draws are biased where trajectories keep meeting the edge of the region where the model has a solution: closed. On three targets with a curved wall and a known answer, with 27 to 76% of trajectories meeting the wall, every mean and spread was within 1.3 standard errors of the exact value (decision 130).
+  - Item 10, the peak method: not yet gone through.
 - **Where the sampler benchmark stands (2026-12-19, default method, 2 seeds; `benchmarks/samplers`).** Short suite: 28 runs accurate, 8 confidently wrong, 2 not converged, of 38. Held-out suite (Inference Gym targets the rules were never tuned on): 14, 4 and 4, of 22. Of the 12 confidently wrong runs, 4 are on the two targets whose narrow second peak the search does not find (accepted as a limit, decision 121), 2 on the heavy-tailed target, 1 on a curved one, 1 on the normal with widely differing scales, and 2 each on Brownian motion with unknown scales and on stochastic volatility (parked item 2).
 - **Not rerun since decision 125:** the estimations of the housing model and the base model (the stored runs were made with the climb of before), and the slow tests other than stage 6's.
 

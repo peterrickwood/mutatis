@@ -21,7 +21,7 @@ from mutatis.infer.evidence import evidence
 from mutatis.infer.mcmc import (CALL_SECONDS, CHUNK, MAX_WINDOW, SHAPE_DRAWS_PER_UNKNOWN, MCMCError, NotConvergedWarning, Reference,
                                 _call_sizes, _Climber, _convergence, _Counted, _FixedLength, _group_peaks, _plan, _Record, _respace,
                                 _Runner, _Sampler, _Search, _search_statement, _starts_at_peaks, _UntilConverged, _window_shape, _windows,
-                                _Tests, climbs_needed, hardware, mcmc, split_rhat, BROKE_INSIDE, BROKE_OUTSIDE, HELD, _divergence_note, _steps_too_big)
+                                _Tests, climbs_needed, hardware, mcmc, split_rhat, BROKE_INSIDE, BROKE_OUTSIDE, CUT_OFF, HELD, _cut_off_note, _divergence_note, _steps_too_big)
 from mutatis.numerics.parallel import Local, compile_program
 from mutatis.infer.problem import build_problem
 from mutatis.infer.posterior import SettingError
@@ -124,6 +124,31 @@ def test_trajectories_that_break_down_are_told_apart_by_where():
     assert (record.divergences, record.outside) == (4, 2)
 
 
+def test_a_trajectory_stopped_at_the_longest_length_allowed_is_counted():
+    """A NUTS trajectory doubles in length until it turns back, at most 10 times: 1,023 gradients. On a standard normal with
+    steps of 0.0001 it would have to go about 30,000 steps to turn back, so every trajectory is stopped at 1,023 and counted
+    as cut off; with steps of 0.5 none is. The other step rule sets its own length, and none of its trajectories is. Cut-off
+    trajectories are not divergences, and the run's note says what they cost."""
+    normal = lambda z: jnp.sum(jax.scipy.stats.norm.logpdf(z))
+    keys, start = jax.random.split(jax.random.key(0), 50), jnp.zeros(3)
+    def moves(step, size):
+        sampler = _Sampler(3, step, None, None, normal, 0.8, 10, 10)
+        _, _, ended, grads, _ = jax.jit(jax.vmap(lambda k: sampler._move(k, start, 1.0, size, jnp.ones(3), True)))(keys)
+        return np.asarray(ended), np.asarray(grads)
+    ended, grads = moves("nuts", 1e-4)
+    assert np.all(ended == CUT_OFF) and np.all(grads == 1024)      # the 1,023 of the trajectory and the one at its start
+    ended, grads = moves("nuts", 0.5)
+    assert np.all(ended == HELD) and grads.max() < 100
+    assert np.all(moves("hmc", 1e-4)[0] == HELD)
+    record = _Record(ladder=False, divergences=True)
+    record.add([{"top": np.zeros((3, 2, 1)), "divergent": np.array([[[HELD], [CUT_OFF]], [[BROKE_OUTSIDE], [CUT_OFF]], [[BROKE_INSIDE], [HELD]]])}])
+    assert (record.divergences, record.outside, record.cut_off) == (2, 1, 2)
+    assert _cut_off_note(0, 2400) is None
+    assert _cut_off_note(120, 2400) == ("120 of 2,400 trajectories were stopped at the longest length allowed, 1,023 gradients, before they turned back (5.0%): "
+                                        "their draws stand, but each cost that much and moved less far than it could have, as when the steps are far too small "
+                                        "for the posterior")
+
+
 def test_a_run_says_how_many_trajectories_broke_down_and_stays_converged():
     """The note, and a run on a target with no density below zero: its chains meet the edge, so trajectories break down by
     leaving it, the run says so in its status, and it converges all the same with the right mean (divergences are a warning,
@@ -145,6 +170,7 @@ def test_a_run_says_how_many_trajectories_broke_down_and_stays_converged():
     clean = mcmc(_normal_target(), jax.random.key(0), replicas=4, processes=1, max_seconds=300.0, first_answer=handed.append, **PLAIN_CHAINS).diagnostics
     assert not handed and clean["first_answer"] is None
     assert clean["divergences"] == 0 and clean["divergence_note"] is None and clean["status"].startswith("converged after") and "broke down" not in clean["status"]
+    assert clean["trajectories_cut_off"] == 0 and clean["cut_off_note"] is None and "longest length" not in clean["status"]
 
 
 CURVED = {   # log density, where 4 chains start, and the starting shape: two targets where one step size cannot suit every part
@@ -419,8 +445,8 @@ def test_a_climb_pinned_against_an_edge_of_the_region_where_the_density_is_finit
     no peak, and every point a climb tries uphill of the edge has no density. The climb ends against the edge (x just
     under 1), not certified, and is counted as ended at an edge; the search's statement says so. It ends where it met the
     edge, with y not yet at 0: the highest point along the edge is not found, because the climb does not slide along it.
-    (Found on the housing model: 1 climb in 16 ended against the edge of the region where the model has one stable
-    solution, with 450 of log density still to gain along that edge.)"""
+    (Found on the housing model's reproduction: 1 climb in 16 ended against the edge of the region where the model has
+    one stable solution, with 450 of log density still to gain along that edge.)"""
     f = lambda z: jnp.where(z[0] < 1.0, z[0] - z[1] ** 2, -jnp.inf)
     climber = _climber(_surface(f))
     made, x, value, certified, _, again, unsettled, edge = climber._climb(np.array([[-3.0, 2.0], [0.0, -1.0]]), float("inf"))
@@ -1020,6 +1046,81 @@ class _Truncated:
         log_evidence = ss.norm.logpdf(0.0, 1.0, np.sqrt(1.25)) + ss.norm.logsf(0.0, mean, np.sqrt(var))
         truncated = ss.truncnorm((0 - mean) / np.sqrt(var), np.inf, mean, np.sqrt(var))
         return log_evidence, truncated.mean(), truncated.std()
+
+
+class _Walled:
+    """Two unknowns: prior N(0, I); likelihood N(centre, 0.75^2 I) on one side of a curved wall, the circle of radius `radius`
+    about the origin, and no likelihood at all beyond it, as where a model has no solution. Without the wall the posterior
+    is N(0.64 centre, 0.6^2 I); with it, that normal cut off at the circle, whose moments are integrals in polar
+    coordinates, where the wall is a line of the grid."""
+
+    size, proper, gradient_ready = 2, True, True
+
+    def __init__(self, centre: float, radius: float, inside: bool):
+        self.centre, self.radius, self.inside = centre, radius, inside
+
+    def log_prior(self, z):
+        return jnp.sum(jax.scipy.stats.norm.logpdf(z))
+
+    def allowed(self, z):
+        return (z[0] ** 2 + z[1] ** 2 < self.radius ** 2) == self.inside
+
+    def log_likelihood(self, z):
+        return jnp.where(self.allowed(z), jnp.sum(jax.scipy.stats.norm.logpdf(z, jnp.array([self.centre, 0.0]), 0.75)), -jnp.inf)
+
+    def draw_prior(self, key):
+        return jax.random.normal(key, (2,))
+
+    def exact(self) -> dict:
+        """The mean and standard deviation of x, y, x^2 and y^2 under the posterior, and the share of the uncut normal that
+        the wall cuts off."""
+        from scipy.integrate import simpson
+
+        r = np.linspace(0.0, self.radius, 4001) if self.inside else np.linspace(self.radius, self.radius + 12.0, 12001)
+        angle = np.linspace(0.0, 2 * np.pi, 1440, endpoint=False)
+        x, y = r[:, None] * np.cos(angle), r[:, None] * np.sin(angle)
+        density = np.exp(-0.5 * ((x - 0.64 * self.centre) ** 2 + y ** 2) / 0.36) / (2 * np.pi * 0.36) * r[:, None]
+        integral = lambda f: simpson((f * density).sum(axis=1) * (2 * np.pi / len(angle)), x=r)
+        kept = integral(1.0)
+        out = {"cut off": 1.0 - kept}
+        for name, f in (("x", x), ("y", y), ("x^2", x ** 2), ("y^2", y ** 2)):
+            mean = integral(f) / kept
+            out[name] = (mean, np.sqrt(integral(f ** 2) / kept - mean ** 2))
+        return out
+
+
+@pytest.mark.medium
+@pytest.mark.parametrize("name, centre, radius, inside", [("a tail cut off by a wall that curves around the posterior", 1.5, 1.5, True),
+                                                           ("a wall that bulges into the posterior", 2.5, 1.0, False),
+                                                           ("a posterior piled against the wall, its highest point on it", 3.0, 1.5, True)])
+def test_draws_are_not_biased_where_trajectories_keep_meeting_a_curved_wall(name, centre, radius, inside):
+    """Trajectories that reach a point with no density are rejected, which costs work and should leave the draws right
+    (decision 113). Checked before on a straight wall in one dimension; here on a curved one in two, since the edge of the
+    region where a model has a solution is curved, and three ways: the wall cuts a tail off the posterior (26% of the
+    uncut normal); it bulges into the posterior (11%); the posterior is piled against it, with the highest density on the
+    wall itself (81% cut off). The default sampler, run to a Monte Carlo error of 1% of a standard deviation. Asserted:
+    it converges; many trajectories do meet the wall; no draw is beyond it; and the means of x, y, x^2 and y^2 (so the
+    spreads too) are within 5 standard errors of the exact values, each standard error from that quantity's own effective
+    sample size. A bias of a twentieth of a standard deviation would fail."""
+    from mutatis.infer.convergence import effective_sample_size
+
+    target = _Walled(centre, radius, inside)
+    exact = target.exact()
+    posterior = mcmc(target, jax.random.key(0), replicas=4, processes=1, precision=0.01, max_seconds=900.0)
+    d = posterior.diagnostics
+    chains = np.asarray(d["chains"])                                          # (chains, draws, 2)
+    trajectories = chains.shape[0] * d["draws_per_chain"]
+    print(f"\n   {name}: the wall cuts off {exact['cut off']:.1%} of the uncut normal; {d['draws_per_chain']:,} draws a chain; "
+          f"{d['divergences_outside']:,} of {trajectories:,} trajectories met the wall ({d['divergences_outside'] / trajectories:.1%}); {d['status'][:60]}")
+    assert d["converged"], d["status"]
+    assert d["divergences_outside"] > 0.02 * trajectories
+    assert np.all(np.asarray(jax.vmap(target.allowed)(jnp.asarray(posterior.particles))))
+    for label, f in (("x", chains[..., 0]), ("y", chains[..., 1]), ("x^2", chains[..., 0] ** 2), ("y^2", chains[..., 1] ** 2)):
+        mean, sd = exact[label]
+        standard_error = sd / np.sqrt(effective_sample_size(f[..., None])[0])
+        print(f"      {label}: {f.mean():.4f} against the exact {mean:.4f} ({(f.mean() - mean) / standard_error:+.1f} standard errors of {standard_error:.4f}; "
+              f"spread {f.std():.4f} against {sd:.4f})")
+        assert abs(f.mean() - mean) < 5 * standard_error, (name, label, f.mean(), mean, standard_error)
 
 
 @pytest.mark.medium
