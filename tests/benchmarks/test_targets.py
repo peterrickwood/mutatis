@@ -234,6 +234,25 @@ def test_grid_integration_on_a_normal(d):
         np.testing.assert_allclose(g.cdf(k, x), ss.norm.cdf(x, t.m[k], t.reference.sd[k]), atol=2e-3)
 
 
+def test_grid_integration_with_quantities_integrated_out_by_formula():
+    """A normal in five unknowns: two on the grid, three given to the grid as normal given those two (their means and
+    variances at each grid point, by the normal's own conditioning formula). The three's means and standard deviations
+    over the whole posterior must be the normal's own."""
+    rng = np.random.default_rng(7)
+    a = rng.normal(size=(5, 5))
+    m, cov = rng.normal(size=5), a @ a.T + 0.5 * np.eye(5)
+    on, off = slice(0, 2), slice(2, 5)
+    gain = jnp.asarray(cov[off, on] @ np.linalg.inv(cov[on, on]))
+    conditional_variance = jnp.asarray(np.diag(cov[off, off] - cov[off, on] @ np.linalg.inv(cov[on, on]) @ cov[on, off]))
+    log_post = lambda z: jax.scipy.stats.multivariate_normal.logpdf(z, jnp.asarray(m[on]), jnp.asarray(cov[on, on]))
+    given = lambda z: (jnp.asarray(m[off]) + gain @ (z - jnp.asarray(m[on])), conditional_variance)
+    g = grid_posterior(log_post, lambda k, v: v, np.zeros((1, 2)), 201, given=given)
+    sd = np.sqrt(np.diag(cov))
+    np.testing.assert_allclose(g.other_mean, m[off], atol=1e-8 * sd.max())
+    np.testing.assert_allclose(g.other_sd, sd[off], rtol=1e-7)
+    assert grid_posterior(log_post, lambda k, v: v, np.zeros((1, 2)), 201).other_mean is None
+
+
 @pytest.mark.medium
 def test_grid_integration_on_a_banana():
     t = T.build("banana_d2_strong")

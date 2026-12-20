@@ -12,6 +12,11 @@ one side only (towards zero, where the data stop distinguishing values).
 
 Values are reported for the constrained quantities (for example a standard deviation rather than its logarithm): `constrain`
 maps each axis's grid values to its quantity, and must be increasing, as the log and logistic transforms are.
+
+A target can have more unknowns than the grid's two or three where the others are normal given those and have been integrated
+out by formula: `given` returns their means and variances at a grid point, and their means and standard deviations over the
+whole posterior follow by weighting with the grid's masses (the mean of the means; the mean of the variances plus the variance
+of the means).
 """
 
 from dataclasses import dataclass
@@ -38,6 +43,8 @@ class GridPosterior:
     cumulative: tuple         # per quantity: the marginal cumulative probability at those nodes
     width: float              # the box's widest reach from the peak, in posterior sds from the curvature at the peak
     edge_log_ratio: float     # largest log density on the box's faces, relative to the peak
+    other_mean: np.ndarray | None = None   # of the quantities integrated out by formula (`given`), if any
+    other_sd: np.ndarray | None = None
 
     def cdf(self, j: int, values) -> np.ndarray:
         return np.interp(np.asarray(values, dtype=float), self.nodes[j], self.cumulative[j], left=0.0, right=1.0)
@@ -63,9 +70,10 @@ def find_peak(log_posterior, starts: np.ndarray) -> np.ndarray:
 
 
 def grid_posterior(log_posterior, constrain, starts: np.ndarray, n_points: int, width: float = 10.0, batch: int = 8192,
-                   max_widenings: int = 12) -> GridPosterior:
+                   max_widenings: int = 12, given=None) -> GridPosterior:
     """`log_posterior(z)`: log prior + log likelihood of the unconstrained unknowns (a density in z, Jacobian included).
-    `constrain(k, values)`: the constrained quantity for axis k's unconstrained values."""
+    `constrain(k, values)`: the constrained quantity for axis k's unconstrained values. `given(z)`: the means and the
+    variances, at z, of further quantities that are normal given z and were integrated out of `log_posterior`."""
     peak = find_peak(log_posterior, starts)
     size = len(peak)
     hessian = np.asarray(jax.hessian(log_posterior)(jnp.asarray(peak)))
@@ -121,4 +129,13 @@ def grid_posterior(log_posterior, constrain, starts: np.ndarray, n_points: int, 
         sds.append(float(np.sqrt(max(np.sum(marginal * c**2) - mean**2, 0.0))))
         nodes.append(c)
         cumulative.append(np.cumsum(marginal) - marginal / 2)
-    return GridPosterior(log_evidence, np.array(means), np.array(sds), tuple(nodes), tuple(cumulative), width, edge)
+    other_mean = other_sd = None
+    if given is not None:
+        conditional, weights = jax.jit(jax.vmap(given)), masses.reshape(-1, 1)
+        first = second = 0.0
+        for i in range(0, len(grid), batch):
+            mean, variance = (np.asarray(part) for part in conditional(jnp.asarray(grid[i:i + batch])))
+            first = first + np.sum(weights[i:i + batch] * mean, axis=0)
+            second = second + np.sum(weights[i:i + batch] * (variance + mean**2), axis=0)
+        other_mean, other_sd = first, np.sqrt(np.maximum(second - first**2, 0.0))
+    return GridPosterior(log_evidence, np.array(means), np.array(sds), tuple(nodes), tuple(cumulative), width, edge, other_mean, other_sd)

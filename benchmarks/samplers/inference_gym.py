@@ -11,7 +11,9 @@ targets also works on problems we did not choose. Each one is wrapped as contrac
   the true log evidence is 0; for the Bayesian models it is not known.
 
 The reference is the Inference Gym's ground truth for its "identity" transformation: the mean and standard deviation of each
-model value, from exact formulas or long runs (with their own standard errors, checked to be small in tests/benchmarks). The
+model value, from exact formulas or long runs (with their own standard errors, checked to be small in tests/benchmarks). One
+target's reference is computed here instead (`EXACT`): for Brownian motion with unknown scales the Gym's values, from its long
+runs, are wrong (27 of its 32 means are more than 3 of its own standard errors from the exact ones, up to 18; decision 135). The
 quantities compared with it are that same transformation of each draw, because its order is not always the unknowns' order:
 for a model with named parts it lists the parts by name, alphabetically (Brownian motion with unknown scales: innovation
 scale, locations, observation scale; the unknowns: innovation scale, observation scale, locations).
@@ -75,10 +77,67 @@ class _Wrapped:
         return Reference(names, self.truth_mean, self.truth_sd, (None,) * self.size, log_evidence, source)
 
 
+def brownian_motion_given_scales(observed: np.ndarray):
+    """Brownian motion with unknown scales, its locations integrated out by formula. Given the two scales the locations are
+    normal (locs[0] ~ N(0, innovation), each step adds N(0, innovation), each observed one is seen with N(0, observation)
+    noise), so the observations are normal with covariance innovation^2 C + observation^2 I, where C[s, t] = min(s, t) + 1
+    counts the steps two locations share. Returns `log_posterior(z)`, the log posterior density of z = the logarithms of
+    the innovation and observation scales (each lognormal(0, 2) a priori, so normal(0, 2) in z), and `locations(z)`, the
+    means and variances of the locations given the scales and the observations."""
+    from jax.scipy.stats import multivariate_normal, norm
+
+    seen = np.isfinite(observed)
+    steps = np.arange(1.0, len(observed) + 1.0)
+    shared = jnp.asarray(np.minimum.outer(steps, steps))
+    shared_seen, shared_with_seen, y = shared[seen][:, seen], shared[:, seen], jnp.asarray(observed[seen])
+
+    def covariance(z):
+        return jnp.exp(2.0 * z[0]) * shared_seen + jnp.exp(2.0 * z[1]) * jnp.eye(len(y))
+
+    def log_posterior(z):
+        return norm.logpdf(z[0], 0.0, 2.0) + norm.logpdf(z[1], 0.0, 2.0) + multivariate_normal.logpdf(y, jnp.zeros(len(y)), covariance(z))
+
+    def locations(z):
+        innovation2 = jnp.exp(2.0 * z[0])
+        gain = innovation2 * jnp.linalg.solve(covariance(z), shared_with_seen.T).T          # (locations, observations)
+        return gain @ y, innovation2 * (jnp.diag(shared) - jnp.sum(gain * shared_with_seen, axis=1))
+
+    return log_posterior, locations
+
+
+def brownian_motion_observations(target) -> np.ndarray:
+    """The Gym's own data for the target (NaN where a location is not observed), from the model's module in JAX form: the
+    model object does not expose them."""
+    import sys
+    data = sys.modules[type(target.model).__module__].data
+    return np.asarray(data.brownian_motion_missing_middle_observations()["observed_locs"], dtype=float)
+
+
+def _brownian_motion_exact(target, n_points: int = 401) -> Reference:
+    """The exact answer, with no sampler: the locations by formula, the two scales on a grid. In the Gym's order: innovation
+    scale, locations, observation scale."""
+    from benchmarks.samplers.quadrature import grid_posterior
+
+    observed = brownian_motion_observations(target)
+    log_posterior, locations = brownian_motion_given_scales(observed)
+    g = grid_posterior(log_posterior, lambda k, values: np.exp(values), np.array([[-2.0, -2.0], [0.0, 0.0]]), n_points, given=locations)
+    cdfs = (lambda x: g.cdf(0, x),) + (None,) * len(observed) + (lambda x: g.cdf(1, x),)
+    return Reference(tuple(f"x[{i}]" for i in range(target.size)), np.concatenate([g.mean[:1], g.other_mean, g.mean[1:]]),
+                     np.concatenate([g.sd[:1], g.other_sd, g.sd[1:]]), cdfs, float("nan"),
+                     f"exact: the locations integrated out by formula, the two scales on a grid ({n_points} points per axis, reaching ±{g.width:.0f} sds); "
+                     "the Inference Gym's own ground truth is wrong for this target (evidence not reported)")
+
+
+EXACT = {"gym_brownian_motion_unknown_scales": _brownian_motion_exact}   # targets whose reference is computed here, not taken from the Gym
+
+
 class GymBayesian(_Wrapped, Target):
     def __init__(self, name: str):
         self._wrap(name)
-        self.reference = self._reference(float("nan"), "Inference Gym ground truth (evidence unknown)")
+        if name in EXACT:
+            self.reference, self.truth_mean_se = EXACT[name](self), None
+        else:
+            self.reference = self._reference(float("nan"), "Inference Gym ground truth (evidence unknown)")
 
     def log_prior(self, z):
         x, log_jacobian = self._x(z)

@@ -8,7 +8,7 @@ from jax.scipy.stats import norm
 
 pytest.importorskip("inference_gym", reason="the Inference Gym targets need the benchmarks extra")
 
-from benchmarks.samplers.inference_gym import GymDensity  # noqa: E402
+from benchmarks.samplers.inference_gym import EXACT, GymDensity, _brownian_motion_exact, brownian_motion_given_scales, brownian_motion_observations  # noqa: E402
 from benchmarks.samplers.targets import GYM, build  # noqa: E402  (through the registry, as the benchmark builds them)
 
 # Built once per test session: the larger ones take minutes to build.
@@ -73,8 +73,75 @@ def test_each_quantity_is_compared_with_the_ground_truth_of_the_same_model_value
     z = jax.random.normal(jax.random.key(3), (2, target.size))
     draws = np.stack([_joined(identity(target.flat.vector_event_to_structured(target._x(u)[0])), names) for u in z])
     np.testing.assert_array_equal(target.quantities(z), draws)
+    if target.name in EXACT:   # the reference is computed here, not the Gym's ground truth: it is checked on its own below
+        return
     # the flattened model keeps the ground truth at the model's precision (32 bits for all but the Cox process)
     np.testing.assert_array_equal(target.reference.mean, _joined(truth, names).astype(target.dtype))
+
+
+# --- the target whose reference is computed here: Brownian motion with unknown scales ---
+
+
+def _brownian_motion_joint(observed):
+    """The model's density written out directly from its definition, at 64 bits: of the two scales (each lognormal(0, 2)),
+    the locations (the first normal(0, innovation), each step normal(0, innovation)) and the observations (normal around the
+    locations they see, with the observation scale)."""
+    seen = np.isfinite(observed)
+    y = jnp.asarray(observed[seen])
+
+    def log_density(innovation, locations, observation):
+        prior = norm.logpdf(jnp.log(innovation), 0.0, 2.0) - jnp.log(innovation) + norm.logpdf(jnp.log(observation), 0.0, 2.0) - jnp.log(observation)
+        path = norm.logpdf(locations[0], 0.0, innovation) + jnp.sum(norm.logpdf(jnp.diff(locations), 0.0, innovation))
+        return prior + path + jnp.sum(norm.logpdf(y, locations[seen], observation))
+
+    return log_density
+
+
+def test_brownian_motion_written_out_directly_is_the_gyms_own_density():
+    """Ties the direct formula, which the next test integrates, to the Gym's model: equal at prior draws, to 32-bit rounding."""
+    target = build("gym_brownian_motion_unknown_scales")
+    direct = _brownian_motion_joint(brownian_motion_observations(target))
+    z = jax.vmap(target.draw_prior)(jax.random.split(jax.random.key(1), 16))
+    own = np.asarray(jax.vmap(lambda u: target.flat.unnormalized_log_prob(target._x(u)[0]))(z), dtype=float)
+    values = target.quantities(z)   # in the ground truth's order: innovation scale, locations, observation scale
+    ours = np.array([float(direct(v[0], jnp.asarray(v[1:-1]), v[-1])) for v in values])
+    ok = np.isfinite(own)
+    assert ok.sum() >= 8
+    np.testing.assert_allclose(ours[ok], own[ok], rtol=FLOAT32_RELATIVE, atol=1e-4)
+
+
+@pytest.mark.parametrize("log_scales", [(-2.2, -2.2), (0.0, 0.0), (-3.5, -1.0), (0.7, -4.0)])
+def test_brownian_motion_locations_are_integrated_out_exactly(log_scales):
+    """Given the scales the density is a quadratic in the locations, so its integral over them is exact from its highest
+    point and its curvature there: the value at the top times sqrt(det(2 pi covariance)), the covariance being minus the
+    inverse of the second derivatives, and the top being the mean. The formula used for the reference must give the same
+    density of the two log scales (the direct one times each scale, for the change to logarithms) and the same means and
+    variances of the locations. Computed at 64 bits from the direct formula, by automatic derivatives."""
+    target = build("gym_brownian_motion_unknown_scales")
+    observed = brownian_motion_observations(target)
+    direct, (log_posterior, locations) = _brownian_motion_joint(observed), brownian_motion_given_scales(observed)
+    z = jnp.asarray(log_scales)
+    of_locations = lambda x: direct(jnp.exp(z[0]), x, jnp.exp(z[1]))
+    n = len(observed)
+    covariance = np.linalg.inv(-np.asarray(jax.hessian(of_locations)(jnp.zeros(n))))
+    top = covariance @ np.asarray(jax.grad(of_locations)(jnp.zeros(n)))
+    integral = float(of_locations(jnp.asarray(top))) + 0.5 * np.linalg.slogdet(2.0 * np.pi * covariance)[1]
+    mean, variance = locations(z)
+    np.testing.assert_allclose(float(log_posterior(z)), integral + log_scales[0] + log_scales[1], rtol=1e-10)
+    np.testing.assert_allclose(np.asarray(mean), top, rtol=1e-8, atol=1e-10)
+    np.testing.assert_allclose(np.asarray(variance), np.diag(covariance), rtol=1e-8)
+
+
+@pytest.mark.medium
+def test_brownian_motion_reference_has_converged():
+    """Half the grid's points along each axis gives the same reference, to the limits the model targets' grids are held to."""
+    target = build("gym_brownian_motion_unknown_scales")
+    fine, rough = target.reference, _brownian_motion_exact(target, 201)
+    assert np.all(np.abs(fine.mean - rough.mean) < 1e-3 * fine.sd)
+    np.testing.assert_allclose(fine.sd, rough.sd, rtol=1e-3)
+    for j in (0, target.size - 1):
+        x = fine.mean[j] + np.linspace(-3, 3, 25) * fine.sd[j]
+        assert np.max(np.abs(fine.cdfs[j](x) - rough.cdfs[j](x))) < 5e-3
 
 
 def test_banana_density_is_normalised():

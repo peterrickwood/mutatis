@@ -2228,3 +2228,55 @@ which is where most of a report's mappings come from. Alternatives: release afte
 choose, but it slows the second estimation of a small model by about a fifth for nothing); raise the system's limit (not
 ours to set on a user's machine); a process for each run (the cost of starting JAX and of sending the results back, and
 the web application would still be one long-lived process).
+
+**134. The parked list gone through to its end: ten points recorded as known limits, the larger benchmark suites and the
+written reports put in PLAN.md (2026-12-20; decided by Peter: the funnel point, the suites and the reports in his words,
+the other nine on my proposal, to which he raised no objection).** None of the ten changes a result today; each is to be
+reopened if it is met in use. *The sampler.* (1) Chains started at a peak where the posterior is far from normal: on the
+funnel the peak is in the neck, 13 standard deviations from where the probability is, and chains started there do not
+leave it in ten minutes; from prior draws they sample it badly but do sample it; both ways the run says it has not
+converged (decision 129). No check that a peak is a fair place to start is built; to reopen with stage 5, where models
+with such shapes arrive. (2) Where a ladder is used: a ladder started from a fitted normal was not better than one from
+the prior, and the round-trip check asks for more trips than a long ladder can show in 1,000 draws, even with exact
+moves (investigated 2026-11-27, not a defect); what it should compare against is not settled. (3) One scan cannot be
+interrupted, so a run can pass its time limit by one scan, at most 1,023 gradients for each chain; and worker processes
+finish a call together, so each chain waits for the longest trajectory among them. Neither cost is measured. (4)
+Pathfinder is the start where no climb ends at a certified peak; on the housing model it was a poor one (35 minutes,
+chains left 190 to 2,100 below the settled level); prior draws alone were not tried there. (5) No peak search above 200
+unknowns, since the certificate needs the full Hessian (the 501-unknown item-response target ran without one and was
+accurate); compiling is serial, in the main process. *The peak search.* (6) A climb pinned against the edge of the
+region where the model has a solution does not slide along it (decision 126); the run names such climbs (1 of 69 on the
+housing model's mutatis version, 4 of 69 on its reproduction). (7) A peak found for the first time takes three Hessians,
+where the first already shows it is a peak (decision 125). (8) If the worker processes cannot all hold the climb's
+program the pool shrinks for the whole run (decision 75); not seen since decision 122. *Tidy-ups.* (9) Three searches
+for the ranges over a rotation, of which the barrier search may not be needed (it stopped short on 25 of 504 bounds of
+Restriction (6) where the softened search stopped on none); to judge when work on ranges resumes. (10) The peak search
+sits in the sampler's module, though the peak method uses it too; a move of code only. Accepted earlier and also off the
+list: a peak the search does not find (decision 121); one slow climb holding back the first answer (Peter, 2026-12-19);
+the walk on a badly scaled target (decision 132). Still on the list, with what was measured on 2026-12-20: the ladder
+between peaks of unequal width, a density with no peak, and two unexplained benchmark results.
+
+**135. The benchmark's Brownian-motion target: the reference is wrong, not the sampler (2026-12-20; the check asked for
+by Peter).** The question: on the Inference Gym's Brownian motion with unknown scales the default sampler passed its
+convergence tests and was counted confidently wrong on every run since November: the mean of the observation noise 0.29
+to 0.31 standard deviations from the Gym's ground truth, spreads down to 0.81 of it, the same with smaller steps. The
+check uses no sampler. Given the two scales the path of 30 locations is normal, so it is integrated out by formula, and
+the two scales are integrated on a grid in their logarithms (481 by 481 over -9 to 9; the same to five digits at 241 by
+241, and 2 parts in 10 million of the probability on the grid's edge). Exact: innovation scale mean 0.11553, standard
+deviation 0.04031; observation scale 0.11266 and 0.03754. The Gym's ground truth, from its long runs: 0.11985 and
+0.04668; 0.10105 and 0.04443. Its means are more than 3 of its own stated standard errors from the exact ones for 27 of
+the 32 quantities, 18 for the observation scale, and its spreads are 0.92 to 1.18 of the exact ones. Against the exact
+answer the four stored runs (two seeds, before and after decision 125) are accurate by the benchmark's limits: the
+largest error in a mean 0.03 to 0.07 standard deviations (a Monte Carlo error of about 0.02), spreads 0.95 to 1.02 of
+the exact ones. The two routes agree with each other quantity by quantity in how they differ from the Gym. Not
+established: why the Gym's values are off. Noted: the sampler's spreads for the two scales are 4 to 5% narrow in all
+four runs, within the limit of 10%. The change (Peter: "yes replace the gyms values"): the benchmark's reference for
+this one target is now the exact answer, computed when the target is built (`benchmarks/samplers/inference_gym.py`: the
+formula for the locations given the scales, and the benchmark's own grid integration, which now also takes quantities
+that are normal given the grid's unknowns and were integrated out by formula; 401 points an axis, 13 s). The other Gym
+targets keep the Gym's values. Tested: the formula against the Gym's own density (equal at prior draws to 32-bit
+rounding, through the model written out directly); the integration over the locations against the top and curvature of
+that direct density, at 64 bits; the grid at half the points; the grid's new part on a normal. The two benchmark runs
+made again against the new reference are both accurate (largest error in a mean 0.046 and 0.034 standard deviations,
+spreads 0.95 to 1.02), so of the 60 runs of 2026-12-19 10 are confidently wrong, not 12. The Gym's maintainers have not
+been told. The other two unexplained results stay in the parked list.
