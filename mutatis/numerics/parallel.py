@@ -40,6 +40,7 @@ the first outputs become the new state, the rest are kept. The deadline is check
 
 import ctypes
 import gc
+import logging
 import os
 import pickle
 import subprocess
@@ -163,6 +164,48 @@ def compile_program(fn, *example_args, use_cache: bool = True):
     finally:
         jax.config.update("jax_enable_compilation_cache", enabled)
         compilation_cache.reset_cache()
+
+
+CROWDED = 0.25   # compiled programs are released once this process holds more than this share of the memory mappings it is allowed
+
+
+def memory_mappings() -> tuple[int, int] | None:
+    """How many memory mappings this process holds, and how many the system allows one process; None where the system does
+    not say (anything but Linux)."""
+    try:
+        with open("/proc/self/maps") as held, open("/proc/sys/vm/max_map_count") as allowed:
+            return sum(1 for _ in held), int(allowed.read())
+    except (OSError, ValueError):
+        return None
+
+
+def make_room_for_programs() -> bool:
+    """Release the programs this process has compiled so far, if it is crowded with them; True if they were released.
+
+    Why: every compiled program leaves memory mappings in the process, Linux allows one process 65,530 of them by default,
+    and when they run out the compiler stops the whole process ("LLVM ERROR: Unable to allocate section memory"), which no
+    code of ours can catch. Seen 2026-12-20: every slow test in one process ended that way six hours in, with 20 GB of
+    memory free. Measured: an estimation of the housing model of stage 4 holds 27,000 mappings while it runs; a model of 101
+    separately estimated parts and its scenarios left 17,000; a small model 1,500 to 3,500; a fresh process holds 1,200.
+
+    What is released: the garbage that still holds programs, and JAX's own caches of them (`jax.clear_caches`); the count
+    goes back to about that of a fresh process. Whatever is needed again is compiled again, which is why this is done only
+    when crowded: an estimation of a small model that took 23 s when the same model had been estimated before in the
+    process took 27.5 s after a release, as in a fresh process. `CROWDED` is a quarter of what is allowed, so that the
+    largest estimation measured (four tenths of it) still fits after a release was last skipped. Call it before work that
+    compiles a model's programs, not during it. One program that needs more than the rest by itself still fails."""
+    import jax
+
+    mappings = memory_mappings()
+    if mappings is None or mappings[0] <= CROWDED * mappings[1]:
+        return False
+    gc.collect()
+    jax.clear_caches()
+    gc.collect()
+    left = memory_mappings()
+    logging.getLogger(__name__).info("this process held %d of the %d memory mappings it is allowed: the programs compiled so far were released, which leaves %d",
+                                     mappings[0], mappings[1], left[0] if left else -1)
+    return True
 
 
 class ParallelError(RuntimeError):

@@ -381,7 +381,7 @@ Accepted when (decision 88, fixed before anything was run, part (1) amended 2026
     appendix left a choice is decision 94.
   - Left open by the stage: the baseline of the public version is not believable (above), a property of the simulated series
     and of coefficients fixed at two printed decimals; the two identity exceptions without a cause; the test's seven to nine
-    minutes, most of it 101 searches run one after another; the peak method and where its climbs start (parked item 10).
+    minutes, most of it 101 searches run one after another; the peak method and where its climbs start (since closed: decision 131).
   - Not built: the joint counterpart of `by_block` for a model that is not linear (the other position of the "one switch" of
     decision 87); one-step-ahead predictions on this route, which the inspector's fit page uses; the paper's other four
     experiments.
@@ -430,9 +430,9 @@ The general approach to sampling, optimisation and estimation, set aside on 2026
   - Item 6, the review of 2026-11-30: closed (decision 129). A run now counts the trajectories stopped at the longest length allowed, 1,023 gradients. On the funnel, chains started at the peak do not leave its neck; what to do about a peak that is a poor place to start is open, in item 2.
   - Items 7 and 8, the housing model's and the base model's differences from their papers: written up and closed (decisions 127 and 128).
   - Item 9, whether draws are biased where trajectories keep meeting the edge of the region where the model has a solution: closed. On three targets with a curved wall and a known answer, with 27 to 76% of trajectories meeting the wall, every mean and spread was within 1.3 standard errors of the exact value (decision 130).
-  - Item 10, the peak method: not yet gone through.
+  - Item 10, the peak method: closed, kept as it is with its limits stated (decision 131). Why the climb's walk crawls on a badly scaled target was found, the scaling itself, and nothing was changed (decision 132).
 - **Where the sampler benchmark stands (2026-12-19, default method, 2 seeds; `benchmarks/samplers`).** Short suite: 28 runs accurate, 8 confidently wrong, 2 not converged, of 38. Held-out suite (Inference Gym targets the rules were never tuned on): 14, 4 and 4, of 22. Of the 12 confidently wrong runs, 4 are on the two targets whose narrow second peak the search does not find (accepted as a limit, decision 121), 2 on the heavy-tailed target, 1 on a curved one, 1 on the normal with widely differing scales, and 2 each on Brownian motion with unknown scales and on stochastic volatility (parked item 2).
-- **Not rerun since decision 125:** the estimations of the housing model and the base model (the stored runs were made with the climb of before), and the slow tests other than stage 6's.
+- **Rerun after decision 125 (2026-12-20):** every slow test but Read's (left out, as before) passed. The base model was estimated again in about 87 minutes (converged, 1,800 draws) and the mutatis version of the housing model in about 3 hours (converged, 1,800 draws, 69 climbs, 2 peaks of which one is negligible); its posterior agrees with the stored run of 1 December (58 estimated parameters: means within 1.8 standard errors, spreads within 6%), so the difference from the authors' posterior (decision 127) stands. The reproduction is 5 or more standard errors from the authors' chains in the same three parameters as before. The first attempt, with every file in one process, was stopped by the compiler when the process ran out of memory mappings; a crowded process now releases its compiled programs before a model's are compiled (decision 133).
 
 ### Stage 8: editing in the web app
 

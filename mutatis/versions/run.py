@@ -35,6 +35,7 @@ from mutatis.infer.estimate import settings as method_settings
 from mutatis.infer.intervals import bootstrap_standard_errors, robust_credible_interval, shortest_centred_interval
 from mutatis.infer.posterior import Posterior
 from mutatis.measure.data import Dataset
+from mutatis.numerics.parallel import make_room_for_programs
 from mutatis.spec.diff import diff
 from mutatis.spec.edits import Edit, apply_edits, edit_from_dict
 from mutatis.spec.model import Model
@@ -265,6 +266,7 @@ def run(model: Model, dataset: Dataset, store: str | Path = "results", edits: li
         log.info("run %s (%s): %s", folder.name, edited.name, "the stored run is the first answer of a run that did not end" if stored.summary.get("provisional")
                  else "the stored run did not converge in the time it had, and more is allowed now")
     log.info("run %s (%s): estimating by %s", folder.name, edited.name, method)
+    make_room_for_programs()   # a process that has estimated other models may be crowded with their compiled programs
     early = {}   # the first answer's draws and its reported quantities, which the final result uses again if its draws are the same
 
     def first_answer(posterior: Posterior):
@@ -273,6 +275,7 @@ def run(model: Model, dataset: Dataset, store: str | Path = "results", edits: li
         log.info("run %s (%s): a first answer is stored, and the run goes on; %s\n%s", folder.name, edited.name, first.summary.get("status"), table(first))
 
     posterior = estimate(problem, jax.random.split(jax.random.key(seed))[0], method=method, first_answer=first_answer, **options)
+    make_room_for_programs()   # the estimation's own programs are not needed again, and the reported quantities compile theirs
     same = "particles" in early and np.array_equal(early["particles"], posterior.particles)
     result = save_result(folder, model, edits, dataset, problem, posterior, settings, seed, report, by_draw=early["by_draw"] if same else None)
     log.info("run %s (%s): stored%s", folder.name, edited.name, f"; {result.summary['status']}" if "status" in result.summary else "")
@@ -372,6 +375,7 @@ def _report_as(result: Result, edited: Model, report: tuple[str, ...], seed: int
     dataset = load_data(result)
     if dataset is None:
         raise ValueError(f"{result.folder} was stored before runs kept their data, so quantities cannot be computed from it")
+    make_room_for_programs()   # a scenario is compiled each time it is computed
     problem = prepare(edited, dataset, route=result.run["route"], start=result.run["settings"].get("start", "auto"))
     return _summarise_quantities(problem, load_posterior(result), jax.random.split(jax.random.key(seed))[1], tuple(report))
 

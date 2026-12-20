@@ -2162,3 +2162,69 @@ bias was not checked against a second sampler, and the joint run's divergences w
 2026-12-15 (decision 113): the sampler tells a trajectory that reached a point where the density is not finite from one
 that broke down where it is finite, and a run that has either says so in its status; neither counts against convergence.
 Still to settle: whether to check for bias at such an edge with a sampler that does not use trajectories.
+
+**131. The peak method stays as it is, with its limits stated; parked item 10 is closed (2026-12-20; decided by Peter,
+on my proposals).** Six questions were open about the method that estimates a model by climbing to the peak of its
+posterior density and drawing from the normal approximation there (decision 90). (1) *Where climbs start when the prior
+is flat.* They start at standard normal draws of the unconstrained unknowns, which is arbitrary and can be far from the
+answer. Left so: every part of the stage 6 demonstration is found from them. Starting values written in a specification
+would be a new field, to add when a model needs it. (2) *Rescaling the unknowns before climbing.* No change: decision
+132. (3) *Using that most coefficients enter as a straight line once the few that multiply others are fixed.* Not built:
+it is a shortcut for one kind of model, and the general climb does the demonstration in about ten minutes. (4) *A
+certificate can pass far out on a ridge that never comes down.* Recorded as a limit of flat priors, with no new rule:
+any distance or spread taken as "too far" would be arbitrary, a proper prior brings every ridge down, and on the two
+parts of the demonstration that have such a ridge the climb that follows it ends uncertified (decision 125). (5) *The
+peak is found with the unknowns as the search moves them.* An unknown with a restricted range (a shock's size) is
+transformed to an unrestricted one, and the peak of the transformed unknown's density is not the highest point of the
+unknown's own density. Kept, and the method's status now says so: the normal approximation belongs to the transformed
+unknowns, where the density is nearer to normal, and unknowns without a restricted range (regression coefficients) are
+not affected. Alternative: climb the density in the model's own units, which is what "mode" usually means and what
+maximum likelihood gives for a shock's size; then the peak and the approximation drawn around it would belong to two
+different densities. (6) *Whether the normal approximation's draws should be offered as a posterior.* Kept: the status
+marks them, no convergence is reported, and a report's intervals need draws. Nothing else in the code changed.
+
+**132. The climb's walk crawls on a badly scaled target because of the scaling itself; no change for now (2026-12-20;
+decided by Peter).** The question, from the benchmark's normal target with standard deviations from 0.001 to 100 in 20
+dimensions: why does the walk (L-BFGS) end 17 to 19 below the peak in log density? Measured, one change at a time, 3
+starts each. As built: it ends after 128 to 464 steps, all the shortfall in the eight widest unknowns, each still about
+2 standard deviations from the peak, the narrow ones within a twentieth of one. With the rule that ends a walk switched
+off: still 7 to 8 below after 6,000 steps, so the walk is right to end. With each unknown measured in its own standard
+deviation: the exact peak in 12 steps, so the scaling is the cause. With units from the curvature along each unknown at
+the start (nothing known about the answer): 12 steps; the same on the target rotated: no better than as built. Each line
+search started from a step length of 1 (what Optax advises with L-BFGS; the climb keeps the last length): no better. A
+memory of 25 steps, not 10: no better. A reading of why, not tested: even within a hundredth of a standard deviation of
+the peak the slope along a narrow unknown is hundreds of times that along a wide one (about 12 against 0.02), so every
+step is sized for the narrow ones. What it costs: nothing in correctness, since the Hessian's Newton step reaches the
+peak and every climb is certified, with 2 Hessians, rotated or not; in work, 70 to 90% of a climb is the crawl before
+the first Hessian. No change, because nothing fails. If the search's time comes to matter (the housing model's chains
+began about 55 minutes into its 3 hours, once the first four climbs had ended), the change to measure is to walk on,
+after the first Hessian, in the units that Hessian gives, which a rotation does not defeat; it changes the climb of
+decision 125 and is not built. Parked item 5 keeps the point.
+
+**133. A process that is crowded with compiled programs releases them before it compiles a model's (2026-12-20; Peter:
+"whatever you recommend is fine. Do it"; the design my choice).** Found when every slow test was run in one process: six
+hours in, as the housing model's climb was being compiled, the process was stopped by the compiler ("LLVM ERROR: Unable
+to allocate section memory") with 20 GB of memory free. Every compiled program leaves memory mappings in its process,
+Linux allows one process 65,530 by default, and nothing of ours can catch the compiler's stop. (Decision 100 met the
+same limit inside one report. The earlier full runs of the slow tests had run each file in its own process. That the
+count had reached the limit is inferred: the stopped process could not be measured.) Measured since: a fresh process
+holds 1,200 mappings; an estimation of a small model leaves 1,500 to 3,500, of which collecting garbage frees most and
+clearing JAX's caches the rest; the housing model's estimation holds 27,000 while it runs; the flagship test with every
+run already stored reaches 37,000 and still holds them at its end. Built: `make_room_for_programs`
+(`mutatis.numerics.parallel`) collects garbage and clears JAX's caches when the process holds more than a quarter of the
+mappings it is allowed, and logs that it did; `run` calls it before an estimation and again after it (the reported
+quantities compile their own programs), and a report on a stored run calls it first. It is not called while an
+estimation runs. Why only when crowded: what is released has to be compiled again when it is needed again, and
+estimating the same small model a second time in a process took 23 s where nothing was released and 27.5 s after a
+release, as in a fresh process; changing one assumption and estimating again is what this project is for. Why a quarter:
+the largest estimation measured holds four tenths of what is allowed, so it still fits when it starts just under the
+mark. Checked: `tests/numerics/test_parallel.py` (forty small programs leave mappings; a process that is not crowded
+keeps them; a crowded one releases them and the programs answer alike afterwards); the flagship test in one process, the
+release on and off: 17,900 mappings at most against 37,003, 4,016 at the end against 37,003, both passed, 16 min 0 s
+against 15 min 33 s. Not covered: one program that needs most of the allowance by itself; the inspector's own
+computations (not measured; they are small beside an estimation); a system other than Linux, where the count is not
+known and nothing is released. Not fixed: a scenario is still compiled again each time it is computed (decision 100),
+which is where most of a report's mappings come from. Alternatives: release after every run (simple, and no mark to
+choose, but it slows the second estimation of a small model by about a fifth for nothing); raise the system's limit (not
+ours to set on a user's machine); a process for each run (the cost of starting JAX and of sending the results back, and
+the web application would still be one long-lived process).

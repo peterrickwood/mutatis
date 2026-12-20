@@ -10,8 +10,8 @@ import numpy as np
 import pytest
 
 from mutatis.numerics import parallel
-from mutatis.numerics.parallel import (Local, NotEnoughMemory, ParallelError, Workers, by_core, compile_program, usable_cores, usable_cpus,
-                                      workers_affordable, working_memory)
+from mutatis.numerics.parallel import (Local, NotEnoughMemory, ParallelError, Workers, by_core, compile_program, make_room_for_programs,
+                                      memory_mappings, usable_cores, usable_cpus, workers_affordable, working_memory)
 
 
 def _step(x, total, k):
@@ -123,6 +123,28 @@ def test_programs_for_workers_are_compiled_afresh_even_when_the_compilation_cach
         jax.config.update("jax_compilation_cache_dir", before[0])
         jax.config.update("jax_persistent_cache_min_compile_time_secs", before[1])
         compilation_cache.reset_cache()
+
+
+def test_compiled_programs_are_released_only_when_the_process_is_crowded_with_them(monkeypatch):
+    """Every compiled program leaves memory mappings in the process, the system allows a process only so many, and running out
+    stops the process (seen 2026-12-20, six hours into the slow tests run in one process). Forty small programs leave
+    mappings; a process that is not crowded keeps them; one that is releases them, the count falls, and the programs give
+    the same answers when asked again."""
+    if memory_mappings() is None:
+        pytest.skip("this system does not say how many memory mappings a process holds")
+    before, allowed = memory_mappings()
+    assert 0 < before < allowed
+    x = np.arange(4.0)
+    programs = [jax.jit(lambda x, k=k: jnp.cumsum(jnp.outer(x, x) * k, axis=0)) for k in range(1, 41)]
+    answers = [np.asarray(program(x)) for program in programs]
+    held = memory_mappings()[0]
+    assert held > before
+    monkeypatch.setattr(parallel, "CROWDED", 1.0)     # never crowded
+    assert not make_room_for_programs() and memory_mappings()[0] == held and all(program._cache_size() == 1 for program in programs)
+    monkeypatch.setattr(parallel, "CROWDED", 0.0)     # always crowded
+    assert make_room_for_programs() and memory_mappings()[0] < held and all(program._cache_size() == 0 for program in programs)
+    for program, answer in zip(programs, answers):
+        np.testing.assert_array_equal(np.asarray(program(x)), answer)
 
 
 def test_how_many_workers_memory_affords():

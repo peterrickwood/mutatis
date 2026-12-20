@@ -468,7 +468,8 @@ def peak(problem, key, n_draws: int = 2000, max_seconds: float = 600.0, processe
     particles = search.points[order][which] + np.einsum("nij,nj->ni", np.linalg.cholesky(search.covs[order])[which], noise)
     diagnostics = {"peak": search.points[0].tolist(), "peak_log_density": float(search.values[0]), "peaks_found": search.n_peaks,
                    "peaks_that_matter": len(order), "search": search.summary(), "peak_search": statement, "seconds": time.monotonic() - clock,
-                   "status": f"{search.n_peaks} certified peak{'s' if search.n_peaks != 1 else ''}; the draws are from the normal approximation there, not from the posterior"}
+                   "status": f"{search.n_peaks} certified peak{'s' if search.n_peaks != 1 else ''}; the draws are from the normal approximation there, not from the posterior; "
+                             "an unknown with a restricted range is searched transformed, so for such an unknown the peak is not the highest point of its own density"}
     return Posterior(particles, np.full(n_draws, 1.0 / n_draws), None, "peak (normal approximation)", diagnostics)
 
 

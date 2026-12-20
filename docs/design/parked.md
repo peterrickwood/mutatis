@@ -13,8 +13,8 @@ the housing model does not have the authors' posterior) was written up on 2026-1
 base model's posterior differs from its paper's for 13 of 45 parameters; decision 128). Item 6 (the review of
 2026-11-30 of why the sampler could not estimate the housing model) was closed on 2026-12-19 (decision 129), and what
 it left open moved into item 2. Item 9 (is there bias where trajectories leave the region where the model can be solved?)
-was closed on 2026-12-19 by a test on curved walls (decision 130). The other items keep their numbers, which PLAN.md
-and decisions.md refer to.
+was closed on 2026-12-19 by a test on curved walls (decision 130), and item 10 (the peak method: what was left open)
+on 2026-12-20 (decision 131). The other items keep their numbers, which PLAN.md and decisions.md refer to.
 
 2. **The default sampler: what is still open (raised 2026-11-26; rewritten 2026-12-17 after the benchmark rerun of that
    day).** Settled since it was parked: no ladder unless separate peaks are found or the chains disagree (decision 82); SMC
@@ -96,13 +96,16 @@ and decisions.md refer to.
    - **One slow climb holds back the first answer: accepted (Peter, 2026-12-19: "that is fine we live with it").** The
      chains wait for every one of the first climbs. On the housing model 1 climb in 16 crossed saddles and needed 9
      Hessians: 15 minutes alone, where a typical climb takes about 4, and under the guard's 5 times.
-   - **The walk gives up early where the scales differ widely.** On the benchmark's normal target with standard
-     deviations from 0.001 to 100 in 20 dimensions, the walk ended 17 to 19 below the peak in log density (6 starts),
-     2 to 3 standard deviations away in the wide directions. The Hessian's Newton step then reaches the peak, so the
-     result is right, but no walk ends near enough to a known peak to do without the Hessian (0 of 69 climbs there; 15 to
-     21 of 69 on the held-out ill-conditioned normal). Cause not established; a guess is that after its memory is wiped
-     the walk's first steps are taken up by the steep directions. Not tried: using a certified peak's Hessian to scale
-     the walk.
+   - **The walk crawls where the scales differ widely: cause found, no change for now (decision 132).** On the
+     benchmark's normal target with standard deviations from 0.001 to 100 in 20 dimensions the walk ends 17 to 19 below
+     the peak in log density, all of it in the eight widest unknowns. It is right to end: with the rule that ends it
+     switched off it was still 7 to 8 below after 6,000 steps. The scaling is the cause (the same target with each
+     unknown in units of its own standard deviation: the exact peak in 12 steps). The Hessian's Newton step then reaches
+     the peak, so every climb is certified, with 2 Hessians; the cost is that 70 to 90% of a climb's work is the crawl
+     before the first of them, and that no walk ends near enough to a known peak to do without a Hessian (0 of 69 climbs
+     there; 15 to 21 of 69 on the held-out ill-conditioned normal). Not tried, and the change to measure if the search's
+     time comes to matter: after the first Hessian, walk on in the units that Hessian gives (units from the curvature
+     along each unknown alone, taken at the start, also gave 12 steps, but did nothing once the target was rotated).
    - **A density with no peak costs more to search.** On the benchmark's hidden-level model with sampled shocks the
      density has no highest point: the shocks can put the level through every observation, and the density then rises
      without limit as the measurement noise shrinks (a spike of no width, which holds almost no probability, so the
@@ -119,22 +122,5 @@ and decisions.md refer to.
      workers do not come back for the sampling (decision 75), and each worker takes an equal share of the chains, so the
      pool can only shrink to a number that divides them. Not seen since the default became one process for each core
      (decision 122: 6.1 GB at the peak with 4 processes on the housing model).
-
-10. **The peak method: what is left open (built "for now" 2026-12-03, decision 90; rewritten 2026-12-19).** MARTIN's
-   equations are estimated by least squares, which is the posterior peak under flat priors, and some are not linear in
-   their coefficients, so the exact formula does not apply. The peak method (`mutatis.infer.mcmc.peak`) is the sampler's
-   own search run alone, with draws from the normal approximation at the peaks it certifies. Settled 2026-12-19
-   (decision 125): the sampler and the peak method make the same climb, which goes on from a point where the density
-   does not fall in every direction; the peak method's own option for that (`through_saddles`) is gone. Still open:
-   where climbs should start when the prior is improper (standard normal draws of the unconstrained unknowns are
-   arbitrary: on the first equation tried they put the shock's size near 1 where the answer is 0.005; EViews takes
-   starting values); whether unknowns should be rescaled before climbing (curvatures there span nine orders of
-   magnitude, and near a zero adjustment coefficient the density does not depend on the long-run coefficient it
-   multiplies); whether to use that most coefficients enter as a straight line once the few that multiply others are
-   fixed; that the certificate can pass far out on a ridge that never comes down (seen on a test function, a point 2
-   million away; on two of the demonstration's parts the density has such a ridge, and the climb that follows it now
-   ends, not certified, when its Newton steps stop gaining: decision 125); that the peak reported is the peak in the sampler's coordinates, which for an unknown with a
-   restricted range is not the peak of its own density; and whether the normal approximation's draws should be offered
-   as a posterior at all (the summary marks them, and reports no convergence).
 
 Also deferred, recorded elsewhere: the written report on the replication of Read (2022) (PLAN.md, end of stage 1).
