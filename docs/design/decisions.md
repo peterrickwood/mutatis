@@ -2406,3 +2406,49 @@ made (that peak holds almost no probability either, about e^-50 of what the mout
 there is the known limit of decision 134). Limits: a threshold, not a proof; a peak that holds probability and is
 reached only by a long climb on which room is lost as fast as height is gained would be ended (none met); on a slow
 model the first climbs still cost what about three checks' spacing costs.
+
+**141. The two benchmark results with no known cause are explained: one is the reference's error, the other a spread the
+convergence tests do not cover (2026-12-21; the investigation asked for by Peter).** *The small stochastic volatility
+model* (the Inference Gym's, 103 unknowns). The default sampler passed its convergence tests and was counted confidently
+wrong on every run since November, for one quantity of 103: the spread of the mean log volatility, 1.24 and 1.23 against
+the Gym's 1.048. Why that quantity is hard: when the persistence is near 1 the log volatilities are close to a random
+walk and say little about their mean, which then ranges as widely as its Cauchy prior lets it. In the sampler's draws
+the 3.6% with a persistence above 0.99 have a spread of 3.65, and the quantity's kurtosis is 22. The check uses no
+sampler for the hyperparameters. Given the 100 log volatilities the data say nothing more about the three
+hyperparameters, so their distribution is their prior times the density of the log volatilities as an autoregression;
+the mean is integrated out by formula (its Cauchy prior written as a mixture of normals) and the other two, with the
+mixing scale, on the benchmark's own grid (the same to six decimals at 61, 101 and 161 points an axis, and the same to
+six decimals, on four draws, as a second grid written separately in other coordinates). Averaged over draws of the log
+volatilities, the spread of the mean log volatility is 1.270 (1,156 draws from a run at the benchmark's standard, seed
+0, whose own draws give 1.240) and 1.262 with a standard error of 0.007 (1,200 draws from a longer run on a seed no
+suite uses, 4 chains of 38,893, whose own draws give 1.264; a second long run's give 1.263). 96% of the quantity's
+variance is within a draw of the log volatilities, so the answer rests little on the sampler that drew them. How the
+Gym's value was made: by Stan, 10 chains of 50,000 draws, on the model written through standard normal shocks
+(non-centred). The same posterior written that way and given to our sampler: 148 of 13,660 trajectories broke down
+(1.1%, after the steps had been made smaller); the persistence was above 0.99 in 1.9% of draws (exact: 3.5%) and never
+above 0.997; the spread of the mean log volatility was 0.92; and the run said "converged", with the warning about broken
+trajectories. The exact computation given that run's own log volatilities says 1.267. So that way of writing the model
+keeps a sampler out of the region where the spread comes from, and the Gym's 1.048 lies between that run's 0.92 and the
+exact 1.26. Not established: that the Gym's Stan run went wrong in this way (its draws are not available); the Gym's
+maintainers have not been told. The change (Peter: "yes"): the benchmark's reference for that one quantity is the
+computed one, mean 7.852 (standard error 0.0075) and spread 1.262 (0.0070); the Gym's 7.915 and 1.048 are 8 and 30 of
+those standard errors away. Proposed to Peter for all three hyperparameters; done for one, because for the persistence
+and the shock scale the Gym's values are within 1.5 standard errors of the computed ones, and the computed ones would be
+the less precise (62% and 7% of those two's variance is within a draw of the log volatilities, so their computed values
+are mostly the sampler's own). The two benchmark runs made again against the new reference are both accurate: the
+largest error in a mean 0.028 and 0.019 standard deviations, spreads 0.98 to 1.01. Of the 60 runs of 2026-12-19, 8 are
+confidently wrong, not 10, and none of them is on a held-out target. *Student t in 10 dimensions* (5 degrees of freedom;
+3 of the 4 stored runs outside the 10% limit on a spread, by up to 33%). Not a bias: a run of 155,572 draws has every
+spread within 1.5% of the truth and every mean within 0.003 standard deviations. The sampler stops when the means are
+known: its tests are on means (and on the chains agreeing), and on this target a draw is worth 1.2 to 1.7 independent
+draws for a mean and 0.24 to 0.35 for a squared deviation, which is what a spread is the mean of. So a run stops after
+450 to 675 draws a chain with about 430 effective draws for the spread of a heavy-tailed quantity. The long run cut into
+runs of that length fails the 10% limit in 31% of runs of 450 draws a chain and 25% of 675 (6% at 2,277); independent
+draws from the target fail it 5% of the time at 1,600 draws and 2% at 2,700. So the benchmark's limit on the spread asks
+for more than the convergence tests promise on a heavy-tailed target. No change to the sampler is decided here: what a
+test on the spread would cost is measured and is in the parked list. Code and tests
+(`benchmarks/samplers/inference_gym.py`, `tests/benchmarks/test_inference_gym.py`): the hyperparameters given the log
+volatilities, tested against the model's prior written out directly at 64 bits (itself equal to the Gym's to 32-bit
+rounding) with the mean integrated numerically; the averaging over draws, on two paths; the grid at twice the points
+(medium); and that the reference is the Gym's but for that one quantity, with the Gym's values for it many standard
+errors from the computed ones and its values for the other two within 3.
