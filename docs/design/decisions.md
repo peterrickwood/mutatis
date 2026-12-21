@@ -2309,3 +2309,33 @@ same to the draw. Limits: a peak that matters but holds little of the probabilit
 20; a ladder added because the chains disagreed, with fewer than two peaks known, is not checked; and the check makes
 the run honest, not fast: with the prior as reference the right answer on this target takes about a million draws a
 chain, which is the reference's doing (parked item 2).
+
+**137. A ladder across peaks the search found is fitted to them: one wider normal at each peak, with equal weights
+(2026-12-21; decided by Peter after the measurements).** The question (decision 136, parked item 2): with the prior as
+its reference the ladder between two peaks of unequal width was right only after 665,000 to 1,000,000 draws a chain,
+because 1 state in 170 arriving from the prior landed in the narrow peak. Measured on two_peaks_d5, 8 seeds, the
+benchmark's precision, in a scratch copy: one normal fitted over both peaks (the fitted reference as it was) 7 rungs, 1
+arrival in 13, tests passed after 25,929 to 38,893 draws; a normal at each peak with the covariance of the normal
+approximation there times 4, equal weights, 5 rungs, 6 arrivals in 10, passed after 2,277 to 3,415 draws; the same with
+the search's shares as weights, 7 in 10, the same draws. No wrong stop with any of the three. Built: the fitted
+reference is now made of one such normal for each peak that matters, with equal weights (the search's shares are rough
+and did no better); where no peak was found it is one normal fitted to Pathfinder's draws, as before, and with one
+component it draws as it did, so those runs keep their draws. `reference="auto"` is the prior, except that a ladder
+across two or more peaks the search found is fitted to them, whatever the prior; `"prior"` and `"fitted"` are as asked.
+And whenever later climbs find more peaks that matter than the chains were started at, the chains are run again with a
+ladder across all of them: before, a ladder to the prior was not run again, and it had counted no arrivals in a peak it
+did not know of. Then on harder cases, as built, two seeds each (five unknowns, peaks 10 or more apart, the narrow peak
+found by 40,524 climbs): two twisted normals (bananas) of unequal width, 0.3 and 0.7; two Student-t peaks with 5 degrees
+of freedom; a wide peak with 0.999 and a narrow one with 0.001; three peaks of widths 1, 0.5 and 0.25 with 0.2, 0.3 and
+0.5: all accurate by the benchmark's limits after 1,518 to 17,286 draws a chain (shares within 0.017). With the prior
+asked for, one seed: the bananas not converged after 259,268 draws and the three peaks after 443,008; the others
+converged after 58,339 to 196,893. The six benchmark runs with a ladder that were accurate stay accurate, on 4 to 7
+rungs where they had 7 to 16 and on 1,518 to 3,415 draws where they had 3,415 to 5,122. What this gives up: the prior
+reaches every part of the space, and a reference fitted to the peaks found reaches only those, so a peak the search
+missed is not reached through the ladder either; the run's statement of what the search could have missed stands as it
+was. Not built, for decision (parked item 2): the prior as one more component of the fitted reference; the number of
+arrivals asked for as a function of the precision. Found on the way: a peak with a small share that lies far from the
+main one. With 0.02 and 0.98, in two of four runs by the fitted reference and in one by the prior the small share came
+out 0.027 to 0.030 and the spreads 4 to 17% too wide (one of the fitted runs and the prior run beyond the limit of 10%),
+every test passed, with 30 to 34 arrivals in the small peak in the fitted runs: the share's error is what that many
+arrivals give, about the square root of 2 over their number in proportion, and more than the effective sample size says.

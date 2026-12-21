@@ -12,21 +12,22 @@ met in use, is in decisions 121, 132 and 134. The items below keep their numbers
 to; each holds only what is still open.
 
 2. **The default sampler: what is still open.**
-   - **The reference of a ladder across peaks (measured 2026-12-21; a decision is needed).** A ladder between peaks of
-     unequal width no longer stops early with the wrong weights: it has not converged until each peak has had 20
-     arrivals from the reference (decision 136). What is left is the cost. The reference decides how often a state
-     arrives in each peak, and a proper model's ladder takes the prior. Measured on two_peaks_d5 (weights 0.3 wide and
-     0.7 narrow), 8 seeds, the benchmark's precision, in a scratch copy of the sampler. The prior: 11 rungs, 1 arrival
-     in 170 in the narrow peak, the tests rightly passed after 665,000 to 1,000,000 draws a chain. One normal fitted
-     over both peaks, which is what an improper model's ladder takes (`reference="fitted"`): 7 rungs, 1 arrival in 13,
-     passed after 25,929 to 38,893 draws, every seed right. A mixture of the normal approximations at the two peaks,
-     each inflated as the single normal is, with equal weights: 5 rungs, 6 arrivals in 10, passed after 2,277 to 3,415
-     draws, every seed right (largest error in a share 0.026). The same with the search's shares as the weights: 7
-     arrivals in 10, the same number of draws. So against the prior a fitted normal needs about 25 times fewer draws and
-     a mixture about 300 times fewer. The target is itself a mixture of normals, so a mixture reference is at its best
-     here. Not decided: whether a ladder across peaks the search found takes the mixture as its reference whatever the
-     prior. Against it: the prior reaches every part of the space, and a reference fitted to the peaks found reaches
-     only those. Not tried: peaks far from normal; more than two peaks; a peak with a small share.
+   - **A ladder across peaks: how many arrivals to ask for, and whether the fitted reference should keep the prior in it
+     (measured 2026-12-21; decisions needed).** Done: a ladder across peaks has not converged until each has had 20
+     arrivals from the reference (decision 136), and such a ladder is fitted to the peaks, one wider normal at each
+     (decision 137), which took a three-hundredth of the draws the prior took on two peaks of unequal width. Two things
+     are open. (a) The 20 is too few for a peak with a small share that lies far from the rest. On peaks with 0.02 and
+     0.98, 10 apart, runs passed every test with 21 to 34 arrivals in the small peak and its share at 0.015 to 0.030,
+     and the spreads up to 15% off (17% with the prior as reference): a share from N arrivals is off by about the square
+     root of 2 / N in proportion, which the effective sample size does not show. The error this puts in a mean is at
+     most the square root of 2 p (1 - p) / N posterior standard deviations, p the peak's share, so the arrivals to ask
+     for would be 2 p (1 - p) / precision^2 for each peak (672 for a share of 0.7 at the benchmark's precision, which is
+     what the right runs had when they passed; 63 for 0.02; 3 for 0.001), and never fewer than some floor. Not built;
+     the factor 2 is from a rough argument and two targets. (b) A reference fitted to the peaks found reaches only
+     those: a peak the search missed is not reached through the ladder either, where a ladder to the prior does reach it
+     in time. The prior could be one more component of the fitted reference, with the same weight as each peak (where
+     the prior is proper): one arrival in K + 1 would then start from the prior. Not tried. Not tried either: peaks
+     close enough to overlap.
    - **Two benchmark results that are confidently wrong with no known cause.** The small stochastic volatility model,
      both seeds: one spread 18% too wide, as in November (21 to 25% then), where the reference spread may itself be off;
      no broken trajectory. Student t in 10 dimensions, one seed of two: one spread 17% too wide against a limit of 10%

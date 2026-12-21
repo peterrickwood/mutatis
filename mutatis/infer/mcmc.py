@@ -48,9 +48,14 @@ warm-up finds separate peaks (decision 82).
   statement for the climbs made, and `status` says the search stopped short. `first_answer` in the diagnostics says when
   the first answer came and whether it was superseded.
 - **Ladder** (parallel tempering): chains at "inverse temperatures" beta from 0 to 1. The chain at beta targets
-  reference^(1 - beta) x posterior^beta, so beta = 1 is the posterior and beta = 0 the reference: the prior, or a normal
-  distribution fitted to the peaks' normal approximations or to Pathfinder's draws ("fitted", needed when the prior is
-  improper). The beta = 0 rung draws exactly from the reference. After every scan, neighbouring rungs propose to exchange
+  reference^(1 - beta) x posterior^beta, so beta = 1 is the posterior and beta = 0 the reference: the prior, or
+  ("fitted") normal distributions at the peaks that matter, one for each with the covariance of the normal approximation
+  there made wider, taken together with equal weights; or, where no peak was found, one normal fitted to Pathfinder's
+  draws. `reference="auto"` (the default) is the prior, except that a ladder across two or more peaks the search found is
+  fitted to them, as is any ladder where the prior is improper (decision 137): the reference decides how often a state
+  arrives in each peak, and between two peaks of unequal width 1 arrival from the prior in 170 landed in the narrow one,
+  where 6 in 10 from the fitted reference did, and the run took a three-hundredth of the draws. What that gives up: the
+  prior reaches every part of the space, the fitted reference only the peaks found. The beta = 0 rung draws exactly from the reference. After every scan, neighbouring rungs propose to exchange
   their states, alternating even and odd pairs (the non-reversible scheme of Syed, Bouchard-Cote, Deligiannidis and Doucet,
   JRSS B 2022). During warm-up the betas are respaced so that every exchange is rejected about equally often, and with
   automatic rungs their number is set from the estimated "communication barrier" (the sum of rejection rates along the
@@ -267,9 +272,9 @@ def mcmc(problem, key, step: str = "nuts", rungs="decide", reference: str = "aut
     proper = getattr(problem, "proper", True)
     if starts == "prior" and not proper:
         raise SettingError("cannot start from prior draws: the prior is improper; use starts='search' or 'pathfinder'")
-    reference = ("prior" if proper else "fitted") if reference == "auto" else reference
-    if reference not in ("prior", "fitted"):
+    if reference not in ("auto", "prior", "fitted"):
         raise SettingError(f"unknown reference {reference!r}: use auto, prior or fitted")
+    reference = "fitted" if reference == "auto" and not proper else reference   # "auto" from here on: the prior, unless the ladder is across peaks the search found
     if reference == "prior" and not proper and rungs != 1:
         raise SettingError("the ladder cannot end at an improper prior; use reference='fitted'")
 
@@ -307,7 +312,7 @@ def _mcmc(problem, key, step, rungs, reference, starts, precision, max_seconds, 
     key_search, key_starts, key_run, key_escalated = jax.random.split(key, 4)
 
     searching, search, timings = None, None, {}
-    start = shape = fit = initial = None   # fit: the mean and covariance a fitted reference is made from
+    start = shape = fit = initial = None   # fit: the centres and covariances a fitted reference is made from
     tic = time.monotonic()
     if starts == "search":
         # The first round only, for a peak to start the chains at; the other climbs follow the first answer (decision 114).
@@ -326,7 +331,7 @@ def _mcmc(problem, key, step, rungs, reference, starts, precision, max_seconds, 
         if starts != "prior":
             start, pooled = _pathfinder(runner, key_starts, log_target, initial, min(R, PATHFINDER_RUNS), rule.wall_deadline())
             if pooled is not None:
-                shape, fit = np.maximum(np.var(pooled, axis=0), 1e-12), (np.mean(pooled, axis=0), np.cov(pooled, rowvar=False))
+                shape, fit = np.maximum(np.var(pooled, axis=0), 1e-12), _fit_to_draws(pooled)
     timings["starts"] = time.monotonic() - tic
 
     started_at = len(search.matter) if search is not None else 0   # the peaks that matter the chains were started at
@@ -339,14 +344,15 @@ def _mcmc(problem, key, step, rungs, reference, starts, precision, max_seconds, 
     def build(ladder: bool) -> _Sampler:
         nonlocal fit
         ref, ell_fn = None, None
-        if ladder and reference == "prior":
+        across = search is not None and len(search.matter) >= 2   # a ladder across peaks the search found
+        if ladder and (reference == "prior" or (reference == "auto" and not across)):
             ref, ell_fn = Reference("prior", problem.log_prior, problem.draw_prior), problem.log_likelihood
         elif ladder:
             if fit is None:         # prior draws were the starts, so nothing has been fitted yet
                 pooled = _pathfinder(runner, key_starts, log_target, initial, min(R, PATHFINDER_RUNS), rule.wall_deadline())[1]
                 if pooled is None:
                     raise MCMCError("Pathfinder failed from every start, so no reference can be fitted")
-                fit = (np.mean(pooled, axis=0), np.cov(pooled, rowvar=False))
+                fit = _fit_to_draws(pooled)
             ref = _fitted_reference(*fit)
             ell_fn = lambda z: log_target(z) - ref.log_density(z)
         accept = TARGET_ACCEPTANCE[step] if target_acceptance is None else target_acceptance
@@ -387,11 +393,11 @@ def _mcmc(problem, key, step, rungs, reference, starts, precision, max_seconds, 
                 "seconds": time.monotonic() - clock, "timings": timings | d["timings"]}
 
     # The first answer is in. With the time left: the rest of the climbs asked for. Chains run without a ladder cannot weigh
-    # separate peaks, and a fitted reference covers the peaks it was fitted to; so if the climbs find more peaks that
-    # matter than the chains were started at, the chains are run again with a ladder across all of them, and the search
-    # then goes on (decision 114).
+    # separate peaks, a fitted reference covers the peaks it was fitted to, and a ladder that did not know of a peak did not
+    # count the arrivals in it; so if the climbs find more peaks that matter than the chains were started at, the chains
+    # are run again with a ladder across all of them, and the search then goes on (decisions 114 and 137).
     first, again, unweighed = None, 0, None
-    more_peaks = lambda so_far: len(so_far.matter) > max(started_at, 1) and (d["rungs"] == 1 or reference == "fitted")
+    more_peaks = lambda so_far: len(so_far.matter) > max(started_at, 1)
     while searching is not None and not searching.done and not rule.out_of_time():
         if first is None:
             first = {"status": d["status"], "converged": d["converged"], "seconds": time.monotonic() - clock, "draws_per_chain": d["draws_per_chain"],
@@ -592,21 +598,35 @@ def _pathfinder(runner, key, log_target, initial, runs: int, deadline: float):
     return jnp.asarray(np.stack(starts)), (np.concatenate(pooled) if pooled else None)
 
 
-def _fitted_reference(mean, cov, variance_inflation: float = 4.0) -> Reference:
-    """A normal distribution with the given mean and the given covariance inflated. Inflated because approximations made at
-    a peak (the normal approximation there, Pathfinder's) tend to be too narrow, and a reference narrower than the posterior
-    makes other peaks harder to reach."""
-    mean = np.asarray(mean, dtype=float)
-    d = len(mean)
-    chol = jnp.asarray(np.linalg.cholesky(variance_inflation * (np.atleast_2d(cov) + 1e-9 * np.eye(d))))
-    mean = jnp.asarray(mean)
-    log_det = 2.0 * jnp.sum(jnp.log(jnp.diagonal(chol)))
+def _fit_to_draws(draws: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """What a fitted reference is made from where no peak was found: one centre and one covariance, those of the draws."""
+    return np.mean(draws, axis=0)[None], np.atleast_2d(np.cov(draws, rowvar=False))[None]
+
+
+def _fitted_reference(centres, covs, variance_inflation: float = 4.0) -> Reference:
+    """Normal distributions with the given centres (components, unknowns) and the given covariances inflated, taken together
+    with equal weights. Inflated because approximations made at a peak (the normal approximation there, Pathfinder's) tend
+    to be too narrow, and a reference narrower than the posterior makes other parts harder to reach. One at each peak,
+    rather than one over all of them, because the reference decides how often a state arrives in each peak, and one normal
+    over a wide peak and a narrow one seldom lands in the narrow one (decision 137). Equal weights, rather than the peaks'
+    shares by their normal approximations, which are rough: on the case measured they did as well."""
+    centres = jnp.asarray(np.asarray(centres, dtype=float))
+    n, d = centres.shape
+    chols = jnp.asarray(np.linalg.cholesky(variance_inflation * (np.asarray(covs, dtype=float) + 1e-9 * np.eye(d))))
+    constants = -jnp.sum(jnp.log(jnp.diagonal(chols, axis1=1, axis2=2)), axis=1) - 0.5 * d * jnp.log(2 * jnp.pi) - jnp.log(n)
 
     def log_density(z):
-        u = jax.scipy.linalg.solve_triangular(chol, z - mean, lower=True)
-        return -0.5 * jnp.sum(u**2) - 0.5 * log_det - 0.5 * d * jnp.log(2 * jnp.pi)
+        u = jax.vmap(lambda chol, centre: jax.scipy.linalg.solve_triangular(chol, z - centre, lower=True))(chols, centres)
+        return jax.scipy.special.logsumexp(constants - 0.5 * jnp.sum(u**2, axis=1))
 
-    return Reference("fitted", log_density, lambda k: mean + chol @ jax.random.normal(k, (d,)))
+    def draw(k):
+        if n == 1:   # the key is used whole, as it was when a fitted reference was always one normal: such runs keep their draws
+            return centres[0] + chols[0] @ jax.random.normal(k, (d,))
+        k_which, k_normal = jax.random.split(k)
+        which = jax.random.randint(k_which, (), 0, n)
+        return centres[which] + chols[which] @ jax.random.normal(k_normal, (d,))
+
+    return Reference("fitted", log_density, draw)
 
 
 # ------------------------------------------------------------------------------------------------------------ peak search
@@ -1060,8 +1080,8 @@ class _Searching:
 def _starts_at_peaks(search: _Search, key, n: int, logp_batch):
     """n starting points drawn from the normal approximations at the peaks that matter (round robin over them, the largest
     share of the probability first), each a draw at which the density is finite (the peak itself if 10 draws give none);
-    the shape to start with, the covariance at the peak with the largest share; and the mean and covariance of those normal
-    approximations taken together with equal weights, from which a fitted reference is made."""
+    the shape to start with, the covariance at the peak with the largest share; and those peaks' centres and the covariances
+    of their normal approximations, from which a fitted reference is made."""
     order = search.matter
     peak = order[np.arange(n) % len(order)]
     centres, factors = search.points[peak], np.linalg.cholesky(search.covs[peak])
@@ -1073,10 +1093,7 @@ def _starts_at_peaks(search: _Search, key, n: int, logp_batch):
         starts[take], pending = candidate[take], pending & ~take
         if not pending.any():
             break
-    centre = search.points[order].mean(axis=0)
-    apart = search.points[order] - centre
-    together = np.mean(search.covs[order] + apart[:, :, None] * apart[:, None, :], axis=0)
-    return jnp.asarray(starts), search.covs[order[0]], (centre, together)
+    return jnp.asarray(starts), search.covs[order[0]], (search.points[order], search.covs[order])
 
 
 # ---------------------------------------------------------------------------------------------------------------- warm-up

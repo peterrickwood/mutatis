@@ -20,7 +20,7 @@ from mutatis.infer.estimate import choose_method, estimate
 from mutatis.infer.evidence import evidence
 from mutatis.infer.mcmc import (CALL_SECONDS, CHUNK, MAX_WINDOW, SHAPE_DRAWS_PER_UNKNOWN, MCMCError, NotConvergedWarning, Reference,
                                 _call_sizes, _Climber, _convergence, _Counted, _FixedLength, _group_peaks, _plan, _Record, _respace,
-                                _Runner, _Sampler, _Search, _search_statement, _starts_at_peaks, _UntilConverged, _window_shape, _windows,
+                                _Runner, _Sampler, _Search, _search_statement, _starts_at_peaks, _fit_to_draws, _fitted_reference, _UntilConverged, _window_shape, _windows,
                                 _Tests, climbs_needed, hardware, mcmc, split_rhat, BROKE_INSIDE, BROKE_OUTSIDE, CUT_OFF, HELD, _cut_off_note, _divergence_note, _steps_too_big)
 from mutatis.numerics.parallel import Local, compile_program
 from mutatis.infer.problem import build_problem
@@ -94,6 +94,32 @@ def _two_peak_search(**settings):
     (10, 0) with share 0.38 by height times volume, in that order of `matter`, though the narrow one is given first."""
     points, covs = np.array([[10.0, 0.0], [0.0, 0.0]]), np.array([np.diag([0.25, 1.0]), np.diag([1.0, 4.0])])
     return _Search(48, 48, 48, points, np.array([0.9, 0.0]), covs, 1.0, "stopped", **settings)
+
+
+def test_a_fitted_reference_is_one_wider_normal_at_each_centre_with_equal_weights():
+    """Its density is the equal-weight mixture of normals with four times the covariances (SciPy's), so it integrates to
+    one; its draws follow that density, half from each; and with one centre a draw uses its key whole, as it did when a
+    fitted reference was always one normal."""
+    centres, covs = np.array([[0.0, 0.0], [40.0, 0.0]]), np.array([[[1.0, 0.6], [0.6, 4.0]], [[0.25, 0.0], [0.0, 1.0]]])
+    reference = _fitted_reference(centres, covs)
+    z = np.random.default_rng(0).normal(size=(50, 2)) * [12.0, 3.0] + [20.0, 0.0]
+    wider = [4.0 * (c + 1e-9 * np.eye(2)) for c in covs]   # as the reference widens them (the 1e-9 keeps a covariance of no width usable)
+    expected = np.log(0.5 * ss.multivariate_normal(centres[0], wider[0]).pdf(z) + 0.5 * ss.multivariate_normal(centres[1], wider[1]).pdf(z))
+    np.testing.assert_allclose(np.asarray(jax.vmap(reference.log_density)(jnp.asarray(z))), expected, rtol=1e-12)
+    draws = np.asarray(jax.vmap(reference.draw)(jax.random.split(jax.random.key(0), 20000)))
+    second = draws[:, 0] > 20.0    # the two are 40 apart with sds 2 and 1 along that line: no draw is on the wrong side
+    assert abs(second.mean() - 0.5) < 5 * 0.5 / np.sqrt(20000)
+    for k, mine in enumerate((draws[~second], draws[second])):    # means and covariances within 5 standard errors
+        variances = np.diag(wider[k])
+        assert np.all(np.abs(mine.mean(axis=0) - centres[k]) < 5 * np.sqrt(variances / len(mine)))
+        assert np.all(np.abs(np.cov(mine, rowvar=False) - wider[k]) < 5 * np.sqrt(2.0 * np.outer(variances, variances) / len(mine)))
+    one = _fitted_reference(centres[:1], covs[:1])
+    key = jax.random.key(3)
+    np.testing.assert_array_equal(one.draw(key), centres[0] + np.linalg.cholesky(4.0 * (covs[0] + 1e-9 * np.eye(2))) @ np.asarray(jax.random.normal(key, (2,))))
+    np.testing.assert_allclose(float(one.log_density(jnp.asarray(z[0]))), ss.multivariate_normal(centres[0], wider[0]).logpdf(z[0]), rtol=1e-12)
+    mean, cov = _fit_to_draws(draws)
+    assert mean.shape == (1, 2) and cov.shape == (1, 2, 2)
+    np.testing.assert_array_equal(cov[0], np.cov(draws, rowvar=False))
 
 
 def test_each_point_belongs_to_the_peak_whose_normal_approximation_is_highest_there():
@@ -681,7 +707,7 @@ def test_a_search_makes_the_climbs_asked_for_whatever_they_find():
 def test_peaks_that_matter_get_the_chains_and_the_main_peak_gives_the_shape():
     """Three certified peaks in two unknowns: by height times volume (the normal approximation at each), shares of about 0.62,
     0.38 and 4e-10. Chains start at the first two in turn, from draws of their normal approximations; the starting shape is
-    the first one's covariance; and a fitted reference covers the two together."""
+    the first one's covariance; and a fitted reference is made from the two, each with its own centre and covariance."""
     points = np.array([[0.0, 0.0], [10.0, 0.0], [0.0, 10.0]])
     covs = np.array([np.diag([1.0, 4.0]), np.diag([0.25, 1.0]), np.eye(2)])
     values = np.array([0.0, 0.9, -20.0])                        # the second is higher but 4 times smaller in volume
@@ -694,15 +720,15 @@ def test_peaks_that_matter_get_the_chains_and_the_main_peak_gives_the_shape():
     assert list(_Search(48, 48, 48, points, values, covs, 1.0, "stopped", minor_peak=0.0).matter) == [0, 1, 2]
     half = _Search(48, 48, 48, points, values, covs, 1.0, "stopped", minor_peak=0.5)
     assert list(half.matter) == [0] and "3 peaks found, 2 of them with less than 1 in 2 of the probability" in _search_statement(half, "search", True)
-    start, shape, (centre, together) = _starts_at_peaks(search, jax.random.key(0), 400, lambda z: jnp.zeros(len(z)))
+    start, shape, (centres, fitted_covs) = _starts_at_peaks(search, jax.random.key(0), 400, lambda z: jnp.zeros(len(z)))
     start = np.asarray(start)
     np.testing.assert_array_equal(shape, covs[0])
     for k in (0, 1):
         mine = start[k::2]
         assert np.all(np.abs(mine.mean(axis=0) - points[k]) < 5 * np.sqrt(np.diag(covs[k]) / 200))
         np.testing.assert_allclose(mine.var(axis=0), np.diag(covs[k]), rtol=0.5)
-    np.testing.assert_allclose(centre, [5.0, 0.0])
-    np.testing.assert_allclose(together, np.diag([0.625 + 25.0, 2.5]))
+    np.testing.assert_array_equal(centres, points[:2])
+    np.testing.assert_array_equal(fitted_covs, covs[:2])
     # a draw without a density is drawn again; with none in 10 tries the chain starts at the peak itself
     never = _starts_at_peaks(search, jax.random.key(0), 4, lambda z: jnp.full(len(z), -jnp.inf))[0]
     np.testing.assert_array_equal(never, points[[0, 1, 0, 1]])
@@ -997,12 +1023,13 @@ def test_finds_two_separated_peaks_and_weighs_them(rungs):
     assert d["converged"] and d["peaks_found"] == 2 and d["rungs"] > 1, d["status"]
     sides = lambda p: {bool(s) for s in np.unique(p.particles[:, 0] > 0)}
     assert len(handed) == 1 and sides(posterior) == {False, True} and len(sides(handed[0])) == (1 if rungs == "decide" else 2)   # the default's first answer is in one peak
-    assert rungs == "auto" or "peaks" in d["ladder_reason"], d["ladder_reason"]
-    # One process, so one climb before the chains: it finds one peak. The default's first answer (chains without a ladder, in
-    # that peak) is superseded once the later climbs find the other; a ladder to the prior from the start needs no second run.
+    # One process, so one climb before the chains: it finds one peak. The first answer (the default's chains without a ladder,
+    # in that peak; or a ladder to the prior, which knew of one peak and so counted no arrivals) is superseded once the later
+    # climbs find the other: the chains are run again with a ladder across both, fitted to them (decision 137).
     first = d["first_answer"]
-    assert first["starts"] == 1 and first["converged"] and first["superseded"] == (rungs == "decide")
-    assert rungs == "auto" or (d["ladder_reason"].startswith("climbs made after the chains were run found 2 separate peaks that matter") and d["timings"]["chains run before"] > 0)
+    assert first["starts"] == 1 and first["converged"] and first["superseded"]
+    assert d["ladder_reason"].startswith("climbs made after the chains were run found 2 separate peaks that matter") and d["timings"]["chains run before"] > 0
+    assert d["reference"] == "fitted" and len(d["peak_arrivals"]) == 2 and min(d["peak_arrivals"]) >= 20, d["peak_arrivals"]
     upper = np.mean(posterior.particles[:, 0] > 0)
     # the weight's Monte Carlo error: sd of the indicator (0.46) over the square root of the effective sample size
     assert abs(upper - 0.7) < 5 * 0.46 / np.sqrt(d["min_ess"]), (upper, d["min_ess"])
@@ -1012,22 +1039,32 @@ def test_finds_two_separated_peaks_and_weighs_them(rungs):
 
 
 @pytest.mark.medium
-def test_a_ladder_between_peaks_of_unequal_width_does_not_stop_with_the_weights_of_its_starts():
-    """Two peaks in five unknowns, a wide one with 0.3 of the probability and a narrow one with 0.7 that states from
-    the ladder's reference, the prior, land in about once in 170 arrivals. Before arrivals were counted (decision 136) this run passed every test after 1,012
-    draws a chain with the narrow peak at 0.86, not one state having arrived in it. Now it has either not converged in its
-    time, or has the weights within the benchmark's limit."""
+@pytest.mark.parametrize("reference", ["auto", "prior"])
+def test_a_ladder_between_peaks_of_unequal_width_weighs_them(reference):
+    """Two peaks in five unknowns, a wide one with 0.3 of the probability and a narrow one with 0.7. From the prior, 1 state
+    in 170 that arrives at the posterior lands in the narrow peak, and before arrivals were counted (decision 136) this run
+    passed every test after 1,012 draws a chain with the narrow peak at 0.86, not one state having arrived in it. With the
+    prior asked for, it now has either not converged in its time or has the weights within the benchmark's limit, and goes
+    on past the point where it used to stop. By default the ladder is fitted to the two peaks (decision 137): it converges,
+    with the weights right, on a few thousand draws."""
     from benchmarks.samplers.targets import build
 
     target = build("two_peaks_d5")
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", NotConvergedWarning)
-        posterior = mcmc(target, jax.random.split(jax.random.key(0))[0], precision=0.025, smallest_peak=1 / 8800, miss_probability=0.01, max_seconds=120.0)
+        posterior = mcmc(target, jax.random.split(jax.random.key(0))[0], precision=0.025, smallest_peak=1 / 8800, miss_probability=0.01, reference=reference,
+                         max_seconds=120.0 if reference == "prior" else 600.0)
     d = posterior.diagnostics
     assert d["rungs"] > 1 and d["peaks_that_matter"] == 2 and len(d["peak_arrivals"]) == 2, d["status"]
     narrow = float(np.mean(target.peak_of(posterior.particles) == 1))
-    assert not d["converged"] or abs(narrow - 0.7) < 0.05, (narrow, d["peak_arrivals"], d["status"])
-    assert d["draws_per_chain"] > 1012, d["status"]   # it went on past the point where it used to stop
+    if reference == "prior":
+        assert d["reference"] == "prior" and (not d["converged"] or abs(narrow - 0.7) < 0.05), (narrow, d["peak_arrivals"], d["status"])
+        assert d["draws_per_chain"] > 1012, d["status"]
+    else:
+        assert d["reference"] == "fitted" and d["converged"] and min(d["peak_arrivals"]) >= 20, (d["peak_arrivals"], d["status"])
+        # the weight's Monte Carlo error: sd of the indicator (0.46) over the square root of the effective sample size
+        assert abs(narrow - 0.7) < 5 * 0.46 / np.sqrt(d["min_ess"]), (narrow, d["min_ess"])
+        assert d["draws_per_chain"] < 20000, d["status"]
 
 
 class _FlatTwoPeaks(TwoPeaks):
