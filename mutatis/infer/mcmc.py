@@ -153,8 +153,10 @@ NEAR_PEAK = 0.1               # a walk that ends this near a peak already certif
 KNOWN_PEAKS = 8               # the most certified peaks (the highest) that a walk's end is compared with
 UNSETTLED = 5.0               # a climb is set aside once it has taken this many times the work of the typical climb that a Hessian ended
 MOST_WORK = 1_000_000         # the most evaluations in one compiled call of a climb
-WALKING, TESTING, ENDED = 0, 1, 2                                         # what a climb does next
-CERTIFIED, AT_KNOWN, NOT_A_PEAK, STEP_FAILED, NOWHERE, NO_GAIN, AT_EDGE = 1, 2, 3, 4, 5, 6, 7   # how a climb ended (0 while it goes on)
+NEEDLE_GAIN, NEEDLE_SHARE = 50.0, 0.5   # a walk is checked for a needle when it has gained this much log density since the last check; the check fails when height + room rose by less than this share of the gain
+NEEDLE_CHECKS, NEEDLE_EVERY = 2, 5      # this many failed checks in a row end the climb; a check is made no sooner than this many times its own cost in evaluations after the last (a fifth more work at most)
+WALKING, TESTING, ENDED, CHECKING = 0, 1, 2, 3                            # what a climb does next
+CERTIFIED, AT_KNOWN, NOT_A_PEAK, STEP_FAILED, NOWHERE, NO_GAIN, AT_EDGE, NEEDLE = 1, 2, 3, 4, 5, 6, 7, 8   # how a climb ended (0 while it goes on)
 SAME_PEAK = 0.01              # certified points closer than this (squared distance in the peak's standard deviations) coincide
 ESCALATE_AFTER = 1000         # the default of the setting `ladder_after`: warm-up scans in slow windows after which chains that still disagree get a ladder
 DENSE_LIMIT = 200             # full mass matrix up to this many unknowns
@@ -657,6 +659,19 @@ def _climb(log_target, d: int):
        have ended at an edge of the region where the density is finite (`AT_EDGE`): a climb pinned against such an edge,
        as where a model stops having a solution, with the density still rising towards it, cannot go on, because every
        point it tries lies beyond the edge. (It may not be the highest point along the edge: the climb does not slide.)
+    4. **Up a needle** (decision 140). A density can rise without limit and hold no probability where it does: where a
+       scale can go to zero (a measurement error, with every hidden value fitted exactly), it grows as the space around
+       the point shrinks. A walk up such a needle never ends, and gains ever more slowly. The sign is in the Hessian.
+       The *room* at a point is minus half the sum of the logs of its downward curvatures: the log of the volume a normal
+       distribution fitted there would have, so that height + room is the log of the probability it would hold. On the
+       way to a peak that holds probability the room hardly changes and height + room rises with the height (by 0.76 of
+       the gain or more at 84 checks on 47 climbs to certified peaks of 30 targets); up a needle the room falls as fast
+       as the height rises (-0.2 to 0.06 of the gain). So each time the walk has gained `NEEDLE_GAIN` in log density
+       since the last check, and has made `NEEDLE_EVERY` times a check's cost in evaluations since then, the Hessian
+       is taken where the walk is (the walk itself is not disturbed), and the check fails if height + room rose by less
+       than `NEEDLE_SHARE` of the gain in height. `NEEDLE_CHECKS` failures in a row end the climb, not certified
+       (`NEEDLE`). Two, because the walk into a narrow peak that stands on a wide base loses room once, where it enters
+       the peak. The first check only takes the measure the second is compared with.
 
     From a start where the density is not finite (for instance where the model has no solution) nothing is tried.
 
@@ -677,12 +692,15 @@ def _climb(log_target, d: int):
     fractions = 0.5 ** jnp.arange(STEP_FRACTIONS)
     each_way = jnp.concatenate([0.5 ** jnp.arange(OFF_SADDLE), -(0.5 ** jnp.arange(OFF_SADDLE))])
     whole, real = jnp.zeros((), jnp.int64), jnp.zeros(())
+    hessian_work = 2 * d + STEP_FRACTIONS + 2 * OFF_SADDLE + 1      # what a step that takes the Hessian costs, in evaluations
 
     def begin(x0):
         x0 = jnp.asarray(x0, real.dtype)
         return {"x": x0, "f": real - jnp.inf, "best_x": x0, "best_f": real - jnp.inf, "walk": solver.init(x0), "gains": jnp.zeros(FLAT_STEPS),
                 "n_gains": whole, "since_wiped": whole, "wiped": jnp.zeros((), bool), "next": whole + WALKING, "ended": whole, "at": whole - 1,
-                "cov": jnp.zeros((d, d)), "work": whole, "hessians": whole}
+                "cov": jnp.zeros((d, d)), "work": whole, "hessians": whole,
+                # the last check for a needle: the height there, height + room, the work done by then, and the failures in a row
+                "check_f": real - jnp.inf, "check_sum": real, "check_work": whole, "check_fails": whole, "checked": jnp.zeros((), bool)}
 
     def advance(*arguments):
         leaves, (budget, peaks, precisions, peak_values, n_peaks) = arguments[:-5], arguments[-5:]
@@ -720,11 +738,13 @@ def _climb(log_target, d: int):
             fall = peak_values - f
             near = (jnp.arange(KNOWN_PEAKS) < n_peaks) & (fall_predicted < NEAR_PEAK) & (fall < NEAR_PEAK) & (fall > -PEAK_TOLERANCE)
             at_known = over & jnp.any(near)
+            check = ~flat & jnp.isfinite(f) & (f - s["check_f"] >= NEEDLE_GAIN) & (work - s["check_work"] >= NEEDLE_EVERY * hessian_work)
             return {"x": x, "f": f, "best_x": best_x, "best_f": best_f, "walk": walk, "gains": jnp.where(flat, 0.0, gains),
                     "n_gains": jnp.where(flat, 0, n_gains), "since_wiped": jnp.where(wipe, 0, since_wiped), "wiped": s["wiped"] | wipe,
-                    "next": jnp.where(nowhere | at_known, ENDED, jnp.where(over, TESTING, WALKING)),
+                    "next": jnp.where(nowhere | at_known, ENDED, jnp.where(over, TESTING, jnp.where(check, CHECKING, WALKING))),
                     "ended": jnp.where(nowhere, NOWHERE, jnp.where(at_known, AT_KNOWN, 0)), "at": jnp.where(at_known, jnp.argmax(near), -1),
-                    "cov": s["cov"], "work": work, "hessians": s["hessians"]}
+                    "cov": s["cov"], "work": work, "hessians": s["hessians"],
+                    "check_f": s["check_f"], "check_sum": s["check_sum"], "check_work": s["check_work"], "check_fails": s["check_fails"], "checked": s["checked"]}
 
         def hessian_step(s):
             x, f = s["x"], s["f"]
@@ -751,14 +771,25 @@ def _climb(log_target, d: int):
             gains = jnp.where(newton_step, jnp.roll(s["gains"], 1).at[0].set(f_trial[to] - f), s["gains"])
             n_gains = jnp.where(newton_step, jnp.minimum(s["n_gains"] + 1, FLAT_STEPS), s["n_gains"])
             no_gain = newton_step & (n_gains == FLAT_STEPS) & (jnp.sum(gains) < FLAT_GAIN)
+            work = s["work"] + hessian_work
+            # the check for a needle (the walk asked for it): the same Hessian, read for the room; the walk is left as it was
+            down = sizes > 0
+            height_and_room = s["f"] - 0.5 * jnp.sum(jnp.where(down, jnp.log(jnp.where(down, sizes, 1.0)), 0.0))
+            failed = s["checked"] & (height_and_room - s["check_sum"] < NEEDLE_SHARE * (s["f"] - s["check_f"]))
+            fails = jnp.where(failed, s["check_fails"] + 1, 0)
+            needle = finite & (fails >= NEEDLE_CHECKS)
+            checked = {**s, "next": jnp.where(needle, ENDED, WALKING), "ended": jnp.where(needle, NEEDLE, 0), "work": work, "hessians": s["hessians"] + 1,
+                       "check_f": jnp.where(finite, s["f"], s["check_f"]), "check_sum": jnp.where(finite, height_and_room, s["check_sum"]), "check_work": work,
+                       "check_fails": jnp.where(finite, fails, s["check_fails"]), "checked": s["checked"] | finite}
             x, f = jnp.where(moved, trial[to], x), jnp.where(moved, f_trial[to], f)
-            return {"x": x, "f": f, "best_x": x, "best_f": f, "walk": jax.tree.map(lambda fresh, old: jnp.where(step_off, fresh, old), solver.init(x), s["walk"]),
-                    "gains": jnp.where(step_off, 0.0, gains), "n_gains": jnp.where(step_off, 0, n_gains),
-                    "since_wiped": jnp.where(step_off, 0, s["since_wiped"]), "wiped": s["wiped"] & ~step_off,
-                    "next": jnp.where(step_off, WALKING, jnp.where(newton_step & ~no_gain, TESTING, ENDED)),
-                    "ended": jnp.where(certified, CERTIFIED, jnp.where(no_gain, NO_GAIN, jnp.where(moved, 0, jnp.where(edge, AT_EDGE, jnp.where(concave, STEP_FAILED, NOT_A_PEAK))))), "at": s["at"],
-                    "cov": jnp.where(certified, vectors @ (vectors.T / scale[:, None]), 0.0),
-                    "work": s["work"] + 2 * d + STEP_FRACTIONS + 2 * OFF_SADDLE + 1, "hessians": s["hessians"] + 1}
+            tested = {"x": x, "f": f, "best_x": x, "best_f": f, "walk": jax.tree.map(lambda fresh, old: jnp.where(step_off, fresh, old), solver.init(x), s["walk"]),
+                      "gains": jnp.where(step_off, 0.0, gains), "n_gains": jnp.where(step_off, 0, n_gains),
+                      "since_wiped": jnp.where(step_off, 0, s["since_wiped"]), "wiped": s["wiped"] & ~step_off,
+                      "next": jnp.where(step_off, WALKING, jnp.where(newton_step & ~no_gain, TESTING, ENDED)),
+                      "ended": jnp.where(certified, CERTIFIED, jnp.where(no_gain, NO_GAIN, jnp.where(moved, 0, jnp.where(edge, AT_EDGE, jnp.where(concave, STEP_FAILED, NOT_A_PEAK))))), "at": s["at"],
+                      "cov": jnp.where(certified, vectors @ (vectors.T / scale[:, None]), 0.0), "work": work, "hessians": s["hessians"] + 1,
+                      "check_f": s["check_f"], "check_sum": s["check_sum"], "check_work": s["check_work"], "check_fails": s["check_fails"], "checked": s["checked"]}
+            return jax.tree.map(lambda a, b: jnp.where(s["next"] == CHECKING, a, b), tidy(checked, s), tidy(tested, s))
 
         def tidy(new, old):   # the same types whichever step was taken
             return jax.tree.map(lambda a, b: jnp.asarray(a, b.dtype), new, old)
@@ -833,6 +864,7 @@ class _Search:
     n_again: int = 0              # of the certified, climbs whose walk ended at a peak already certified (no Hessian of their own)
     n_unsettled: int = 0          # climbs set aside: many times the work of a typical climb and not ended
     n_edge: int = 0               # climbs that ended, not certified, at an edge of the region where the density is finite
+    n_needle: int = 0             # climbs that ended, not certified, up a needle: the density rising as fast as the room for probability shrank
 
     @property
     def n_peaks(self) -> int:
@@ -873,7 +905,7 @@ class _Search:
 
     def summary(self) -> dict:
         return {"starts": self.n_starts, "finite": self.n_finite, "certified": self.n_certified, "found_again": self.n_again,
-                "unsettled": self.n_unsettled, "at_edge": self.n_edge, "peaks": self.n_peaks,
+                "unsettled": self.n_unsettled, "at_edge": self.n_edge, "up_a_needle": self.n_needle, "peaks": self.n_peaks,
                 "peak_log_densities": self.values.tolist(), "peak_shares": self.shares.tolist(), "detection_limit": self.detection_limit,
                 "seconds": self.seconds, "stopped": self.stopped, "skipped": self.skipped}
 
@@ -897,6 +929,9 @@ def _search_statement(search: "_Search | None", starts: str, proper: bool) -> st
     if search.n_edge:
         found += (f"; {search.n_edge} climb{'s' if search.n_edge != 1 else ''} ended at an edge of the region where the density is finite "
                   "(for instance where the model stops having a solution), not at a peak")
+    if search.n_needle:
+        found += (f"; {search.n_needle} climb{'s' if search.n_needle != 1 else ''} ended up a needle, not at a peak: the density went on rising, but the room "
+                  "around the point shrank as fast, so no probability is held there (as where a scale can go to zero: a prior that keeps it away from zero would give a peak)")
     return (f"searched {search.n_starts:,} starts ({found}): a peak reached from fewer than 1 in "
             f"{1.0 / search.detection_limit:,.0f} {draws} could have been missed (one reached from that share is missed with probability {search.miss_probability:g})")
 
@@ -968,12 +1003,12 @@ class _Climber:
         A climb that has taken `UNSETTLED` times the work of the typical climb that a Hessian ended is set aside, so that
         one that never settles cannot take all the time; it counts as made, with the highest point it reached, not
         certified. Climbs not ended at the deadline are dropped. Returns how many climbs were made, their end points, log
-        densities, certificates and covariances, and how many of them ended at a known peak, how many were set aside and
-        how many ended at an edge of the region where the density is finite."""
+        densities, certificates and covariances, and how many of them ended at a known peak, how many were set aside,
+        how many ended at an edge of the region where the density is finite, and how many ended up a needle."""
         points = np.asarray(points, dtype=float).reshape(-1, self.d)
         known, known_peaks = self._known(peaks)
         self.runner.ensure("climb", self._advance, *self._state(np.zeros(self.d)), np.int64(1), *known)
-        at, waiting, going, made, again, unsettled, edge = self._at, list(range(len(points))), {}, {}, 0, 0, 0
+        at, waiting, going, made, again, unsettled, edge, needle = self._at, list(range(len(points))), {}, {}, 0, 0, 0, 0
         while waiting or going:
             while waiting and len(going) < len(self.runner):
                 i = waiting.pop(0)
@@ -992,7 +1027,7 @@ class _Climber:
                         made[i], again = (*known_peaks[int(o[at["at"]])], True), again + 1
                     else:
                         made[i] = (points[i], -np.inf, None, False) if ended == NOWHERE else (o[at["best_x"]], float(o[at["best_f"]]), o[at["cov"]], ended == CERTIFIED)
-                        edge += ended == AT_EDGE
+                        edge, needle = edge + (ended == AT_EDGE), needle + (ended == NEEDLE)
                         if int(o[at["hessians"]]):
                             self._typical.append(int(o[at["work"]]))
                     del going[i]
@@ -1005,7 +1040,7 @@ class _Climber:
         done = sorted(made)
         cov = lambda c: np.zeros((self.d, self.d)) if c is None else np.asarray(c)
         return (len(done), np.array([made[i][0] for i in done], dtype=float).reshape(-1, self.d), np.array([made[i][1] for i in done], dtype=float),
-                np.array([made[i][3] for i in done], dtype=bool), np.array([cov(made[i][2]) for i in done], dtype=float).reshape(-1, self.d, self.d), again, unsettled, edge)
+                np.array([made[i][3] for i in done], dtype=bool), np.array([cov(made[i][2]) for i in done], dtype=float).reshape(-1, self.d, self.d), again, unsettled, edge, needle)
 
     def _starting_points(self, key, n: int) -> np.ndarray:
         keys = jax.random.split(key, -(-n // SEARCH_BATCH))
@@ -1023,7 +1058,7 @@ class _Climber:
 
     def count_peaks(self, points: np.ndarray, deadline: float) -> int:
         """How many separate certified peaks the climbs from these points reach."""
-        _, x, value, certified, cov, _, _, _ = self._climb(points, deadline)
+        _, x, value, certified, cov, _, _, _, _ = self._climb(points, deadline)
         self.runner.unload("climb")
         return _Peaks(self.logp_batch, self.valley).add(x[certified], value[certified], cov[certified])[1] if certified.any() else 0
 
@@ -1041,7 +1076,7 @@ class _Searching:
     def __init__(self, climber: "_Climber", key, climbs: int, miss_probability: float, limit: int):
         self.climber, self.key, self.climbs, self.miss_probability = climber, key, climbs, miss_probability
         self.peaks, self.n_starts, self.n_finite, self.n_certified = _Peaks(climber.logp_batch, climber.valley), 0, 0, 0
-        self.n_again, self.n_unsettled, self.n_edge = 0, 0, 0
+        self.n_again, self.n_unsettled, self.n_edge, self.n_needle = 0, 0, 0, 0
         self.n, self.seconds = len(climber.runner), 0.0   # climbs in the next round
         self.skipped = (f"{climber.d} unknowns, more than {limit}; certifying a peak needs the full Hessian") if climber.d > limit else None
         self.done, self.stopped = self.skipped is not None, "skipped" if self.skipped else "not begun"
@@ -1054,9 +1089,9 @@ class _Searching:
             began = time.monotonic()
             self.key, k = jax.random.split(self.key)
             starts = c._starting_points(k, self.n if not self.n_starts or self.n_starts >= self.climbs else min(self.n, self.climbs - self.n_starts))
-            made, x, value, certified, cov, again, unsettled, edge = c._climb(starts, deadline, self.peaks)   # the peaks certified in earlier rounds
+            made, x, value, certified, cov, again, unsettled, edge, needle = c._climb(starts, deadline, self.peaks)   # the peaks certified in earlier rounds
             self.n_starts, self.n_finite, self.n_certified = self.n_starts + made, self.n_finite + int(np.isfinite(value).sum()), self.n_certified + int(certified.sum())
-            self.n_again, self.n_unsettled, self.n_edge = self.n_again + again, self.n_unsettled + unsettled, self.n_edge + edge
+            self.n_again, self.n_unsettled, self.n_edge, self.n_needle = self.n_again + again, self.n_unsettled + unsettled, self.n_edge + edge, self.n_needle + needle
             new = self.peaks.add(x[certified], value[certified], cov[certified])[1]
             self.seconds += time.monotonic() - began
             log.info("peak search: %d starts made (peaks found: %d), %.0f s", self.n_starts, len(self.peaks.values), self.seconds)
@@ -1078,7 +1113,7 @@ class _Searching:
         order = np.argsort(-np.asarray(self.peaks.values), kind="stable")
         return _Search(self.n_starts, self.n_finite, self.n_certified, np.asarray(self.peaks.points).reshape(-1, d)[order], np.asarray(self.peaks.values)[order],
                        np.asarray(self.peaks.covs).reshape(-1, d, d)[order], self.seconds, self.stopped, self.skipped, self.miss_probability, self.climber.minor_peak,
-                       self.n_again, self.n_unsettled, self.n_edge)
+                       self.n_again, self.n_unsettled, self.n_edge, self.n_needle)
 
 
 def _starts_at_peaks(search: _Search, key, n: int, logp_batch):

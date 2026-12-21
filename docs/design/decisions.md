@@ -2369,3 +2369,40 @@ and not to be tried: a ladder from the prior is the wasteful thing decision 137 
 peak), finding peaks is the search's work, and what the search may have missed is stated by every run and accepted
 (decision 121). So the cost of a missed peak is known and stated, and a caller who wants the prior's reach can ask for
 it (`reference="prior"`).
+
+**140. A climb up a needle is recognised and ended: the density rising only as fast as the room around the point shrinks
+(2026-12-21; proposed by Peter, who asked whether the cliff could be detected; decided by him after the measurements).**
+The problem (parked item 5): on a model whose density has no highest point, a climb never ends, and on a model slow to
+evaluate the first climbs took the whole time limit. Such a density rises without limit where a scale can go to zero (a
+measurement error, with every hidden value fitted exactly), and holds no probability there. A rule by distance from the
+prior was set aside as unsafe (real peaks of the two larger DSGE models lie as far out), and recorded with the sentence
+that no sign tells such a climb from a slow climb to a far peak; that sentence was wrong. The sign is in the Hessian.
+The *room* at a point is minus half the sum of the logs of its downward curvatures, the log of the volume of a normal
+distribution fitted there, so height + room is the log of the probability that could sit there. Measured on our own
+climb: on the benchmark's model with no peak (53 unknowns) the height rose from -96 to 550 while the sharpest curvature
+grew from 2e4 to 2e15 and height + room fell from -113 to -137; on a climb of the small DSGE (15 unknowns, certified)
+the sharpest curvature stayed between 1,600 and 9,000 and the room between -20 and -26 while the height rose 330; on the
+housing model (58 unknowns, certified after 787 evaluations) the height rose 5,196 and the room fell 22. Then recorded
+densely (a look every 10 evaluations per unknown) on three starts of each of 41 benchmark targets and two of the small
+DSGE, and rules tried on the records: at 84 checks on 47 climbs that certified a peak, height + room rose by 0.76 of the
+gain in height or more; on the climbs with no peak ahead (the hidden-level model with 53, 203 and 403 unknowns, and the
+Inference Gym's Brownian motion and Lorenz bridge with unknown scales, which behave the same way) by -0.2 to 0.06 of it,
+check after check. Built (`_climb`, point 4 of its description): each time the walk has gained 50 in log density since
+the last check, and has made 5 times a check's cost in evaluations since then (so the checks add a fifth to a climb's
+work at most, and nothing to a short climb), the Hessian is taken where the walk is, without disturbing the walk; the
+check fails if height + room rose by less than half the gain in height; two failures in a row end the climb, not
+certified. Two, because a walk into a narrow peak that stands on a wide base loses room once, where it enters the peak.
+The first check only takes the measure. The search counts such climbs and its statement says how many ended up a needle
+and what that means; the chains start as they do when no peak is found. The 50 is a choice inside a measured range, not
+derived: on the records any gain from 1 to 100 ended none of 92 climbs to real peaks and 13 to 15 of the 15 with no peak
+ahead; 200 began to miss them and 500 missed most; it has to be several times the wobble of the room between looks
+(usually 1 to 4, at times 10 to 35). Measured after the build: the benchmark's model with no peak, 69 climbs all ended
+up a needle, the same draws and the same accuracy as before, in 37 s where it took 84; the same model made slow (9 ms a
+gradient, limit 180 s): the first four climbs ended in 18 s where they had taken all 180, and the run had 75 draws a
+chain where it had 1 (not converged either way: the model is too slow for 180 s). Brownian motion with unknown scales:
+the same draws, 68 s for 82. Unchanged: eight schools, two peaks, the hidden-level model with 203 unknowns (no search
+above 200 unknowns), and the funnels, whose climbs end at the peak in the funnel's neck before a second check can be
+made (that peak holds almost no probability either, about e^-50 of what the mouth holds in 10 unknowns; starting chains
+there is the known limit of decision 134). Limits: a threshold, not a proof; a peak that holds probability and is
+reached only by a long climb on which room is lost as fast as height is gained would be ended (none met); on a slow
+model the first climbs still cost what about three checks' spacing costs.

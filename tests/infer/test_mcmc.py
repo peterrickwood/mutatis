@@ -467,7 +467,7 @@ def test_a_climb_certifies_peaks_and_leaves_saddles():
     a peak (decision 125; before it, such a climb stopped at the saddle, not certified). Every climb ends at a certified peak."""
     f = lambda z: -(z[0] ** 2 - 1.0) ** 2 - z[1] ** 2
     starts = np.array([[0.0, 0.0], [0.3, 1.0], [-0.2, -2.0], [2.0, 0.5], [-3.0, 1.0], [0.0, 0.0], [0.7, 0.0], [-0.7, 0.0]])
-    made, x, value, certified, cov, again, unsettled, _ = _climber(_surface(f))._climb(starts, float("inf"))
+    made, x, value, certified, cov, again, unsettled, _, _ = _climber(_surface(f))._climb(starts, float("inf"))
     assert made == 8 and certified.all() and again == 0 and unsettled == 0
     # the certificate: the predicted further rise is below 1e-8, so the value is within 1e-8 of the peak's (0), and with
     # curvature 8 along x the position within sqrt(2 x 1e-8 / 8) = 5e-5 of it
@@ -483,7 +483,7 @@ def test_a_climb_goes_on_where_the_density_does_not_fall_in_every_direction():
     saddle at (0, -2); and near g = 0 the density hardly depends on b. From (0.001, 50), and from the saddle itself, the
     climb reaches the peak."""
     f = lambda z: -(z[0] * z[1] - 1.0) ** 2 - (z[0] - 2.0) ** 2
-    made, x, _, certified, _, _, _, _ = _climber(_surface(f))._climb(np.array([[0.0, -2.0], [1e-3, 50.0], [3.0, 3.0], [-2.0, 1.0]]), float("inf"))
+    made, x, _, certified, _, _, _, _, _ = _climber(_surface(f))._climb(np.array([[0.0, -2.0], [1e-3, 50.0], [3.0, 3.0], [-2.0, 1.0]]), float("inf"))
     assert made == 4 and certified.all()
     np.testing.assert_allclose(x, [[2.0, 0.5]] * 4, atol=1e-4)
 
@@ -492,7 +492,7 @@ def test_a_climb_from_a_start_without_a_density_goes_nowhere():
     """Where the density is not finite (a model without a solution there), nothing is tried: the start comes back, not
     certified, with minus infinity, so the search can tell it from a climb that failed."""
     f = lambda z: jnp.where(z[0] > 0, -jnp.sum((z - 1.0) ** 2), -jnp.inf)
-    made, x, value, certified, _, _, _, _ = _climber(_surface(f))._climb(np.array([[-1.0, 0.0], [0.5, 3.0]]), float("inf"))
+    made, x, value, certified, _, _, _, _, _ = _climber(_surface(f))._climb(np.array([[-1.0, 0.0], [0.5, 3.0]]), float("inf"))
     assert made == 2 and not certified[0] and value[0] == -np.inf and np.array_equal(x[0], [-1.0, 0.0])
     assert certified[1] and np.allclose(x[1], 1.0, atol=1e-4)
 
@@ -504,7 +504,7 @@ def test_a_climb_walks_until_it_stops_gaining_whatever_the_size_of_the_log_densi
     and after 200 steps at most (decision 125)."""
     f = lambda z: -1e7 - 100.0 * (z[1] - z[0] ** 2) ** 2 - (1.0 - z[0]) ** 2
     climber = _climber(_surface(f))
-    made, x, value, certified, _, _, _, _ = climber._climb(np.array([[-1.2, 1.0], [3.0, -4.0], [-3.0, 9.5]]), float("inf"))
+    made, x, value, certified, _, _, _, _, _ = climber._climb(np.array([[-1.2, 1.0], [3.0, -4.0], [-3.0, 9.5]]), float("inf"))
     assert made == 3 and certified.all()
     np.testing.assert_allclose(x, 1.0, atol=1e-3)
     np.testing.assert_allclose(value, -1e7, atol=1e-6)
@@ -527,6 +527,71 @@ def test_newton_steps_that_stop_gaining_end_the_climb_without_a_certificate():
     assert not end[at["cov"]].any()
 
 
+def _needle(z):
+    """Rises without limit as z[0] falls, and holds no probability there: along x = 0 the height is -5 z[0] - exp(z[0]),
+    and each of the other unknowns has the downward curvature exp(-2 z[0]), so the room for them shrinks by 1 a unit each."""
+    return -5.0 * z[0] - jnp.exp(z[0]) - 0.5 * jnp.exp(-2.0 * z[0]) * jnp.sum(z[1:] ** 2)
+
+
+def test_a_climb_up_a_needle_is_ended_and_the_search_says_so():
+    """Seven unknowns: for each unit z[0] falls the height rises by 5 and the room falls by 5.5 (6 for the six narrowing
+    unknowns, less a half for z[0] itself, whose curvature exp(z[0]) flattens), so height + room does not rise at all. The
+    walk would go on until the numbers overflow; each climb is ended at the third check (the first only takes the measure;
+    the next two fail), not certified, and counted."""
+    climber = _climber(_surface(_needle, 7))
+    rng = np.random.default_rng(0)
+    starts = np.concatenate([rng.normal(size=(6, 1)), 0.5 * rng.normal(size=(6, 6))], axis=1)
+    made, x, value, certified, _, again, unsettled, edge, needle = climber._climb(starts, float("inf"))
+    assert made == 6 and needle == 6 and not certified.any() and again == 0 and unsettled == 0 and edge == 0
+    assert np.all(value > 150.0) and np.all(x[:, 0] < -30.0) and np.all(x[:, 0] > -80.0)       # well up it, and long before exp(-2 z[0]) overflows (near -354)
+    search = mcmc_module._Search(8, 8, 0, np.zeros((0, 7)), np.zeros(0), np.zeros((0, 7, 7)), 1.0, "stopped", n_needle=6)
+    assert search.summary()["up_a_needle"] == 6
+    assert "6 climbs ended up a needle, not at a peak: the density went on rising, but the room around the point shrank as fast" in _search_statement(search, "search", True)
+
+
+def test_the_check_for_a_needle_compares_the_gain_in_height_and_room_with_the_gain_in_height():
+    """One check at a time, on f = -|z|^2 / 2 at (1, 0, 0): height -0.5, every downward curvature 1, so room 0 and
+    height + room -0.5. The check before it is set by hand, 100 lower in height. The first check only takes the measure.
+    A check passes when height + room rose by half the gain in height or more, and a pass forgets earlier failures; it
+    fails otherwise, and the second failure in a row ends the climb. The walk is left as it was."""
+    climber = _climber(_surface(lambda z: -0.5 * jnp.sum(z**2), 3))
+    at, known, advance = climber._at, climber._known(None)[0], jax.jit(climber._advance)
+
+    def check(sum_before, fails_before, checked=True):
+        state = climber._state(np.array([1.0, 0.0, 0.0]))
+        state[at["next"]], state[at["f"]], state[at["best_f"]] = np.int64(mcmc_module.CHECKING), np.float64(-0.5), np.float64(-0.5)
+        state[at["check_f"]], state[at["check_sum"]], state[at["check_fails"]], state[at["checked"]] = np.float64(-100.5), np.float64(sum_before), np.int64(fails_before), np.bool_(checked)
+        end = [np.asarray(leaf) for leaf in advance(*state, np.int64(1), *known)]
+        np.testing.assert_array_equal(end[at["x"]], [1.0, 0.0, 0.0])
+        assert int(end[at["hessians"]]) == 1 and float(end[at["check_f"]]) == -0.5 and float(end[at["check_sum"]]) == -0.5 and bool(end[at["checked"]])
+        assert int(end[at["check_work"]]) == int(end[at["work"]]) == 2 * 3 + mcmc_module.STEP_FRACTIONS + 2 * mcmc_module.OFF_SADDLE + 1
+        return int(end[at["next"]]), int(end[at["ended"]]), int(end[at["check_fails"]])
+
+    walking, ended = mcmc_module.WALKING, mcmc_module.ENDED
+    assert check(-100.5, 1) == (walking, 0, 0)                        # room unchanged: height + room rose by all of the gain; the failure before is forgotten
+    assert check(-50.5, 1) == (walking, 0, 0)                         # rose by exactly half the gain: passes
+    assert check(-50.4, 0) == (walking, 0, 1)                         # by less than half: the first failure
+    assert check(-50.4, 1) == (ended, mcmc_module.NEEDLE, 2)          # the second in a row ends the climb
+    assert check(-0.5, 1) == (ended, mcmc_module.NEEDLE, 2)           # the room fell by all the height gained
+    assert check(-0.5, 1, checked=False) == (walking, 0, 0)           # the first check has nothing to compare with
+
+
+@pytest.mark.medium
+def test_climbs_on_a_model_whose_density_has_no_peak_end_up_a_needle():
+    """The hidden-level model with every shock sampled and a prior on the measurement error's scale that does not keep it
+    from zero: with every hidden level fitted exactly the density rises without limit as that scale falls (113 in log
+    density for each tenfold cut), and holds no probability there. Before decision 140 these climbs took from 9,384 to
+    531,995 evaluations to end, not certified, and on a slow model took all the time there was."""
+    from benchmarks.samplers.targets import build
+
+    problem = build("hidden_level_shocks_T50").problem
+    climber = _climber(problem)
+    starts = np.asarray(jax.vmap(problem.draw_prior)(jax.random.split(jax.random.key(3), 4)))
+    made, _, value, certified, _, _, unsettled, edge, needle = climber._climb(starts, float("inf"))
+    assert made == 4 and needle == 4 and not certified.any() and unsettled == 0 and edge == 0
+    assert max(climber._typical) < 6000, climber._typical         # the work of each climb, in evaluations
+
+
 def test_a_climb_pinned_against_an_edge_of_the_region_where_the_density_is_finite_says_so():
     """f(x, y) = x - y^2 where x < 1, and no density beyond: the density rises all the way to the edge x = 1, so there is
     no peak, and every point a climb tries uphill of the edge has no density. The climb ends against the edge (x just
@@ -536,7 +601,7 @@ def test_a_climb_pinned_against_an_edge_of_the_region_where_the_density_is_finit
     one stable solution, with 450 of log density still to gain along that edge.)"""
     f = lambda z: jnp.where(z[0] < 1.0, z[0] - z[1] ** 2, -jnp.inf)
     climber = _climber(_surface(f))
-    made, x, value, certified, _, again, unsettled, edge = climber._climb(np.array([[-3.0, 2.0], [0.0, -1.0]]), float("inf"))
+    made, x, value, certified, _, again, unsettled, edge, _ = climber._climb(np.array([[-3.0, 2.0], [0.0, -1.0]]), float("inf"))
     assert made == 2 and edge == 2 and not certified.any() and again == 0 and unsettled == 0
     assert np.all(x[:, 0] < 1.0) and np.all(x[:, 0] > 1.0 - 1e-6)
     np.testing.assert_allclose(value, x[:, 0] - x[:, 1] ** 2)
@@ -564,16 +629,16 @@ def test_a_walk_that_ends_at_a_peak_already_certified_needs_no_hessian():
     f = lambda z: -4.0 * (z[0] ** 2 - 1.0) ** 2 - z[1] ** 2
     climber = _climber(_surface(f))
     starts = np.array([[0.3, 1.0], [-0.2, -2.0], [2.0, 0.5], [-3.0, 1.0]])
-    _, x, value, certified, cov, _, _, _ = climber._climb(starts[:2], float("inf"))
+    _, x, value, certified, cov, _, _, _, _ = climber._climb(starts[:2], float("inf"))
     both = mcmc_module._Peaks(climber.logp_batch)
     assert both.add(x, value, cov)[1] == 2
-    made, x_again, value_again, certified_again, cov_again, again, _, _ = climber._climb(starts, float("inf"), both)
+    made, x_again, value_again, certified_again, cov_again, again, _, _, _ = climber._climb(starts, float("inf"), both)
     assert made == 4 and again == 4 and certified_again.all()
     np.testing.assert_array_equal(x_again, x[[0, 1, 0, 1]])
     np.testing.assert_array_equal(cov_again, cov[[0, 1, 0, 1]])
     right = mcmc_module._Peaks(climber.logp_batch)
     right.add(x[:1], value[:1], cov[:1])
-    _, x_some, _, certified_some, _, again, _, _ = climber._climb(starts, float("inf"), right)
+    _, x_some, _, certified_some, _, again, _, _, _ = climber._climb(starts, float("inf"), right)
     assert again == 2 and certified_some.all() and np.allclose(x_some[[1, 3], 0], -1.0, atol=5e-5)
     search = _climber(_surface(f)).search(jax.random.key(0), float("inf"), 29)
     assert search.n_peaks == 2 and search.n_certified == 29 and search.n_again >= 20 and search.summary()["found_again"] == search.n_again
@@ -587,7 +652,7 @@ def test_a_climb_that_does_not_settle_is_set_aside(monkeypatch):
     monkeypatch.setattr(mcmc_module, "CALL_SECONDS", 0.0)
     climber = _climber(_surface(f))
     climber._typical = [3]
-    made, x, value, certified, _, _, unsettled, _ = climber._climb(np.array([[-1.2, 1.0]]), float("inf"))
+    made, x, value, certified, _, _, unsettled, _, _ = climber._climb(np.array([[-1.2, 1.0]]), float("inf"))
     assert made == 1 and unsettled == 1 and not certified[0] and -1e7 - 30.0 < value[0] < -1e7 - 1.0      # the highest point it had reached
     search = mcmc_module._Search(8, 8, 7, x, value, np.zeros((1, 2, 2)), 1.0, "stopped", n_unsettled=1)
     assert search.summary()["unsettled"] == 1
