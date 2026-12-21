@@ -89,6 +89,53 @@ def test_convergence_tests():
     assert _convergence(rng.normal(size=(4, 2000, 3)), 8, 10, 0.025)["converged"]
 
 
+def _two_peak_search(**settings):
+    """A search that found two peaks in two unknowns: a wide low one at (0, 0) with share 0.62 and a narrow high one at
+    (10, 0) with share 0.38 by height times volume, in that order of `matter`, though the narrow one is given first."""
+    points, covs = np.array([[10.0, 0.0], [0.0, 0.0]]), np.array([np.diag([0.25, 1.0]), np.diag([1.0, 4.0])])
+    return _Search(48, 48, 48, points, np.array([0.9, 0.0]), covs, 1.0, "stopped", **settings)
+
+
+def test_each_point_belongs_to_the_peak_whose_normal_approximation_is_highest_there():
+    search = _two_peak_search()
+    assert list(search.matter) == [1, 0]
+    near = search.nearest(np.array([[0.3, -1.0], [9.8, 0.5], [-4.0, 3.0], [11.0, 0.0]]))
+    np.testing.assert_array_equal(near, [0, 1, 0, 1])                     # an index into `matter`: the wide one is first there
+    # between them, on the line y = 0: the wide one's log density is -x^2 / 2, the narrow one's 0.9 - (x - 10)^2 / 0.5, equal at
+    # x = 6.86 (the root of 1.5 x^2 - 40 x + 199.1 below 10)
+    crossing = (40.0 - np.sqrt(1600.0 - 4 * 1.5 * 199.1)) / 3.0
+    np.testing.assert_array_equal(search.nearest(np.array([[crossing - 0.01, 0.0], [crossing + 0.01, 0.0]])), [0, 1])
+
+
+def test_a_ladder_across_peaks_has_not_converged_until_each_has_had_arrivals_from_the_reference():
+    """Independent draws that pass every other test, with enough round trips: converged where no arrivals are counted and
+    where each peak has had 20; not where one has had fewer, with a finding that names it and the count."""
+    draws = np.random.default_rng(0).normal(size=(4, 2000, 3))
+    assert _convergence(draws, 8, 10, 0.025)["converged"]
+    assert _convergence(draws, 8, 10, 0.025, arrivals=np.array([20, 350]))["converged"]
+    short = _convergence(draws, 8, 10, 0.025, arrivals=np.array([124, 4, 60]))
+    assert not short["converged"] and len(short["findings"]) == 1
+    assert short["findings"][0].startswith("4 arrivals from the reference in peak 2 of the 3 that matter (want at least 20 in each; the others had 124, 60)")
+    assert _convergence(draws, 8, 10, 0.025, arrivals=np.array([124, 4, 60]), tests=_Tests(peak_arrivals=4))["converged"]
+
+
+def test_arrivals_are_counted_by_peak_over_every_scan():
+    """Scans whose draws are thinned away still count; an arrival is counted for the peak its point belongs to; nothing is
+    counted without a ladder or without peaks."""
+    search = _two_peak_search()
+    record = _Record(ladder=True, divergences=True, limit=100, peaks=search)
+    rng = np.random.default_rng(0)
+    expected = np.zeros(2, int)
+    for _ in range(12):                                     # 300 scans of 4 replicas, kept every 4th
+        top = np.where(rng.uniform(size=(25, 4, 1)) < 0.2, [10.0, 0.0], [0.0, 0.0]) + 0.1 * rng.normal(size=(25, 4, 2))
+        arrived = rng.uniform(size=(25, 4)) < 0.3
+        record.add([{"top": top, "ell": rng.normal(size=(25, 4, 3)), "accept_prob": np.full((25, 4, 2), 0.5), "divergent": np.ones((25, 4, 2), bool), "arrived": arrived}])
+        expected += [int(np.sum(arrived & (top[:, :, 0] < 5.0))), int(np.sum(arrived & (top[:, :, 0] > 5.0)))]
+    assert record.stride == 4 and expected.sum() > 300 and min(expected) > 20
+    np.testing.assert_array_equal(record.arrivals, expected)
+    assert _Record(ladder=True, divergences=True).arrivals is None and _Record(ladder=False, divergences=True, peaks=search).arrivals is None
+
+
 def test_kept_draws_are_thinned_past_the_limit_and_totals_count_every_scan():
     record = _Record(ladder=True, divergences=True, limit=100)
     rng = np.random.default_rng(0)
@@ -784,6 +831,24 @@ def test_exact_ladder_round_trips_match_the_formula():
     assert abs(trips - expected) < 5 * np.sqrt(expected), (trips, expected)
 
 
+def test_exact_ladder_arrivals_at_the_posterior_come_as_often_as_round_trips():
+    """A state arrives at the posterior rung from the reference once in every round trip, so arrivals come at the round
+    trips' rate, which has a formula with exact moves. Counted here for two halves of the space as the two peaks."""
+    target = _normal_target(d=5)
+    sampler = _ExactRungs(target)
+    halves = np.stack([target.post_mean, target.post_mean])
+    halves[0, 0], halves[1, 0] = halves[0, 0] - 1.0, halves[1, 0] + 1.0
+    sampler.peaks = _Search(2, 2, 2, halves, np.zeros(2), np.stack([np.eye(5), np.eye(5)]), 1.0, "stopped")
+    start = jax.vmap(target.draw_prior)(jax.random.split(jax.random.key(100), 4))
+    posterior = sampler.run(jax.random.key(0), start, jnp.ones(target.size), 10, False, 64, _FixedLength(500, 4000))
+    d = posterior.diagnostics
+    accept = np.array(d["swap_acceptance"])
+    expected = 4 * 4000 / (2 + 2 * np.sum((1 - accept) / accept))
+    arrivals = d["peak_arrivals"]
+    assert len(arrivals) == 2 and min(arrivals) > 0 and abs(sum(arrivals) - expected) < 5 * np.sqrt(expected), (arrivals, expected)
+    assert _exact_ladder(target, 10, False, 400).diagnostics["peak_arrivals"] is None   # no peaks known: not counted
+
+
 def test_calls_are_sized_from_the_time_a_scan_takes():
     assert _call_sizes(5, None) == [1] and _call_sizes(0, None) == []   # unknown: one scan, to measure it
     assert _call_sizes(60, 0.001) == [CHUNK, CHUNK, 10]                 # fast scans: full calls, the last cut to what is left
@@ -944,6 +1009,25 @@ def test_finds_two_separated_peaks_and_weighs_them(rungs):
     exact = float(ss.norm.logpdf(3.0, 0.0, np.sqrt(25.0 + 0.09)))
     result = evidence(target, posterior, jax.random.key(1))
     assert abs(result.log_value - exact) < max(4 * result.standard_error, 0.05), (result, exact)
+
+
+@pytest.mark.medium
+def test_a_ladder_between_peaks_of_unequal_width_does_not_stop_with_the_weights_of_its_starts():
+    """Two peaks in five unknowns, a wide one with 0.3 of the probability and a narrow one with 0.7 that states from
+    the ladder's reference, the prior, land in about once in 170 arrivals. Before arrivals were counted (decision 136) this run passed every test after 1,012
+    draws a chain with the narrow peak at 0.86, not one state having arrived in it. Now it has either not converged in its
+    time, or has the weights within the benchmark's limit."""
+    from benchmarks.samplers.targets import build
+
+    target = build("two_peaks_d5")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", NotConvergedWarning)
+        posterior = mcmc(target, jax.random.split(jax.random.key(0))[0], precision=0.025, smallest_peak=1 / 8800, miss_probability=0.01, max_seconds=120.0)
+    d = posterior.diagnostics
+    assert d["rungs"] > 1 and d["peaks_that_matter"] == 2 and len(d["peak_arrivals"]) == 2, d["status"]
+    narrow = float(np.mean(target.peak_of(posterior.particles) == 1))
+    assert not d["converged"] or abs(narrow - 0.7) < 0.05, (narrow, d["peak_arrivals"], d["status"])
+    assert d["draws_per_chain"] > 1012, d["status"]   # it went on past the point where it used to stop
 
 
 class _FlatTwoPeaks(TwoPeaks):

@@ -2280,3 +2280,32 @@ that direct density, at 64 bits; the grid at half the points; the grid's new par
 made again against the new reference are both accurate (largest error in a mean 0.046 and 0.034 standard deviations,
 spreads 0.95 to 1.02), so of the 60 runs of 2026-12-19 10 are confidently wrong, not 12. The Gym's maintainers have not
 been told. The other two unexplained results stay in the parked list.
+
+**136. A ladder across peaks has not converged until each peak has had 20 arrivals from the reference (2026-12-21;
+decided by Peter after the experiment he asked for).** The defect (parked item 2): on two_peaks_d5 (weights 0.3 wide and
+0.7 narrow) the ladder passed every convergence test with the wrong weights. Measured on 8 seeds, in a scratch copy of
+the sampler made to go on past its tests: 3 seeds stopped wrong (the narrow peak at 0.86, 0.81 and 0.87 after 1,012 to
+5,122 draws a chain), one stopped early and inside the limit by chance (0.73), and four ran 665,000 to 1,000,000 draws a
+chain and were right. The cause: the weights between peaks are learned only by states that come down the ladder from the
+reference and land in a peak; between such arrivals the posterior rung passes among the states the ladder already holds.
+The reference of these runs is the prior, and 1 in 170 of its arrivals lands in the narrow peak. At every pass with the
+wrong weights the wide peak had had 124 to 598 arrivals and the narrow one 0, 0, 0, 1, 1 or 4: the shares were those of
+where the chains were started, and the chains, started alike, agreed. The right passes came with 451 to 1,007 arrivals
+in the narrow peak. Four checks were tried on the same runs. Passing at two blocks running: one seed passed at four
+blocks running, wrong each time. The effective sample size of "which peak" from the posterior rung's draws: wrong on one
+seed. The chains' shares against the search's shares by the normal approximations: no wrong stop at a tolerance of 0.05,
+one at 0.1, and it leans on those shares, which are exact on this target and rough elsewhere. Arrivals in each peak: no
+wrong stop at any threshold from 5 to 100. Built: each scan reports which replicas reach the posterior rung having been
+at the reference since they were last there; the record counts them, over every scan, for the peak they land in
+(`_Search.nearest`: the peak whose normal approximation gives the point the highest density); the convergence tests are
+not met until each peak that matters has had `PEAK_ARRIVALS` (20), with a finding that names the peak and the counts;
+the counts are in the diagnostics (`peak_arrivals`). Counted only where the run has a ladder and knows two or more peaks
+that matter. The 20 is a constant, not a setting: a new setting changes the key of every stored run, as decision 125's
+did, and the experiment does not pin the number down (anything from 5 to about 450 gives the same stops). Tests: the
+parts (which peak a point belongs to; the test on the counts; the counts over scans that are thinned away; arrivals at
+the round trips' rate, with exact moves) and, in the medium tier, the run that used to stop wrong at 1,012 draws. The
+six benchmark runs with a ladder that were accurate (two_peaks_d1, two_equal_peaks_d5 and d20, two seeds each) are the
+same to the draw. Limits: a peak that matters but holds little of the probability holds a run back until it has had its
+20; a ladder added because the chains disagreed, with fewer than two peaks known, is not checked; and the check makes
+the run honest, not fast: with the prior as reference the right answer on this target takes about a million draws a
+chain, which is the reference's doing (parked item 2).

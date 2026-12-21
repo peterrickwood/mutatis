@@ -55,6 +55,14 @@ warm-up finds separate peaks (decision 82).
   JRSS B 2022). During warm-up the betas are respaced so that every exchange is rejected about equally often, and with
   automatic rungs their number is set from the estimated "communication barrier" (the sum of rejection rates along the
   ladder; about twice it is enough).
+  **Arrivals** (decision 136). With a ladder the weights between separate peaks are learned only by states that come from
+  the reference end to the posterior end and land in a peak: between such arrivals the posterior rung only passes among the
+  states the ladder already holds, so the peaks' shares of its draws are those of where the chains were started, and the
+  chains, started alike, agree with each other. On two peaks of unequal width every other test has passed with the wrong
+  weights while one peak had had 0 to 4 arrivals. So each arrival at the posterior rung of a state that has been at the
+  reference since it was last there is counted, for the peak it lands in (the peak whose normal approximation gives the
+  point the highest density), and the tests are not met until each peak that matters has had `PEAK_ARRIVALS` (20) of them.
+  Not checked where the run knows fewer than two peaks (a ladder added because the chains disagreed).
   `rungs="decide"` (the default): no ladder unless the data call for one: the search found two or more peaks that matter,
   or during warm-up the chains settle in separate peaks, or still disagree after `ladder_after` (1,000) scans of warm-up. Plain chains
   cannot weigh separate peaks, and on strongly curved peaks they have been confidently wrong (decision 43), which is why
@@ -75,7 +83,8 @@ warm-up finds separate peaks (decision 82).
   rank-normalised split R-hat below `rhat` (1.01), a bulk effective sample size of at least (1 / precision)^2 (so the Monte Carlo
   error of each posterior mean is at most `precision` posterior standard deviations; 400 at the default 0.05, decision 83),
   a tail effective sample size of at least `tail_ess` (400; together the minimum Vehtari and others, 2021, recommend), and, with a
-  ladder, at least `round_trips` (2) round trips per replica from the reference end to the posterior end and back. If `max_seconds` runs out first, the draws so far are returned with `converged` False, a
+  ladder, at least `round_trips` (2) round trips per replica from the reference end to the posterior end and back. A ladder across
+  two or more peaks that matter must also have brought at least 20 states from the reference into each of them (see "Arrivals" below). If `max_seconds` runs out first, the draws so far are returned with `converged` False, a
   `status` saying what was not met, and a `NotConvergedWarning`. At most `max_kept` (50,000; or "all", for no limit) draws per chain are kept: past that the
   kept draws are thinned to every second one (and every second scan from then on), so a long run's memory stays bounded;
   the tests are then judged on the thinned draws, which only makes them stricter. Slow warm-up windows stop doubling at
@@ -120,6 +129,7 @@ RHAT_LIMIT = 1.01             # the default of the setting `rhat`: every unknown
 WARMUP_RHAT_LIMIT = 1.05      # the default of the setting `warmup_rhat`. Over one warm-up window: the chains have found the same distribution
 TAIL_ESS = 400                # the default of the setting `tail_ess` (Vehtari and others, 2021)
 ROUND_TRIPS_PER_REPLICA = 2   # the default of the setting `round_trips`. With a ladder: states have travelled from the reference end to the posterior end and back
+PEAK_ARRIVALS = 20            # with a ladder across peaks: arrivals from the reference each peak that matters must have had before the tests are met (decision 136)
 VALLEY = 2.0                  # the default of the setting `valley`: the log-density dip on the line between two points that puts them in different peaks
 SEARCH_BATCH = 8              # starting draws are made this many at a time
 MINOR_PEAK = 1e-4             # the default of the setting `minor_peak`: a peak with less than this share of the probability (normal approximation at each peak) gets no chains
@@ -343,7 +353,8 @@ def _mcmc(problem, key, step, rungs, reference, starts, precision, max_seconds, 
         raised = RAISED_ACCEPTANCE if target_acceptance is None and step != "random_walk" else None   # a rate the caller set is kept
         return _Sampler(problem.size, step, ref, ell_fn, log_target, accept, hmc_max_steps, random_walk_steps,
                         dense=problem.size <= dense_limit, names=_unknown_names(problem), logp_batch=logp_batch, runner=runner,
-                        climber=climber, warmup_rhat=tests.warmup_rhat, ladder_after=ladder_after, max_kept=max_kept, raised_acceptance=raised)
+                        climber=climber, warmup_rhat=tests.warmup_rhat, ladder_after=ladder_after, max_kept=max_kept, raised_acceptance=raised,
+                        peaks=search if ladder and search is not None and len(search.matter) >= 2 else None)
 
     automatic = rungs in ("decide", "auto")
     spent = {"seconds": 0.0, "gradients": 0, "densities": 0}   # by chains whose draws are not in the result
@@ -820,6 +831,15 @@ class _Search:
         order = np.argsort(-shares, kind="stable")
         return order[shares[order] >= self.minor_peak]
 
+    def nearest(self, points: np.ndarray) -> np.ndarray:
+        """Which of the peaks that matter each point belongs to, as an index into `matter`: the peak whose normal
+        approximation gives the point the highest density (the log density at the peak, less half the squared distance
+        from it in its own standard deviations). Rough, where the peaks are far from normal."""
+        order = self.matter
+        apart = np.asarray(points, dtype=float)[:, None, :] - self.points[order][None]
+        distance = np.einsum("nki,kij,nkj->nk", apart, np.linalg.inv(self.covs[order]), apart)
+        return np.argmax(self.values[order][None] - 0.5 * distance, axis=1)
+
     @property
     def detection_limit(self) -> float | None:
         """The share of starting draws from which a peak is reached that leaves it the chance `miss_probability` of being
@@ -873,6 +893,7 @@ class _Tests:
     tail_ess: int = TAIL_ESS
     round_trips: int = ROUND_TRIPS_PER_REPLICA
     warmup_rhat: float = WARMUP_RHAT_LIMIT
+    peak_arrivals: int = PEAK_ARRIVALS   # not a setting of `mcmc`
 
 
 @dataclass(frozen=True)
@@ -1112,10 +1133,11 @@ def _window_shape(count, total, second, old, dense: bool) -> np.ndarray:
 # ---------------------------------------------------------------------------------------------------------- stopping rules
 
 def _convergence(draws: np.ndarray, trips: int, n_rungs: int, precision: float, names=None, counted: np.ndarray | None = None,
-                 tests: "_Tests | None" = None) -> dict:
+                 tests: "_Tests | None" = None, arrivals: np.ndarray | None = None) -> dict:
     """The convergence tests on the kept draws (chains, draws, unknowns): which are met, and the numbers behind them. With
     `counted` (chains, draws), the tests are on the counted draws alone, and the result says how many those are. `tests`:
-    how strict they are (the defaults if not given)."""
+    how strict they are (the defaults if not given). `arrivals`: with a ladder across peaks, how many states have come from
+    the reference into each peak that matters (None where that is not counted)."""
     tests = tests or _Tests()
     R, n, d = draws.shape
     names = names or tuple(f"z[{i}]" for i in range(d))
@@ -1137,6 +1159,11 @@ def _convergence(draws: np.ndarray, trips: int, n_rungs: int, precision: float, 
         unmet.append(f"tail effective sample size {np.min(tail):.0f} for {names[int(np.argmin(tail))]} (want at least {tests.tail_ess:g})")
     if n_rungs > 1 and trips < tests.round_trips * R:
         unmet.append(f"{trips} round trips between the reference and the posterior (want at least {tests.round_trips * R})")
+    if arrivals is not None and np.min(arrivals) < tests.peak_arrivals:
+        fewest = int(np.argmin(arrivals))
+        unmet.append(f"{int(arrivals[fewest])} arrivals from the reference in peak {fewest + 1} of the {len(arrivals)} that matter (want at least "
+                     f"{tests.peak_arrivals} in each; the others had {', '.join(str(int(a)) for i, a in enumerate(arrivals) if i != fewest)}): until then the "
+                     "weights between the peaks are those of where the chains were started")
     return {"converged": not unmet, "findings": unmet, "max_rhat": float(np.max(rhat)), "min_ess": float(np.min(ess)),
             "min_tail_ess": float(np.min(tail))} | ({} if counted is None else {"counted": int(np.sum(counted))})
 
@@ -1222,8 +1249,8 @@ class _UntilConverged:
     def next_block(self, n_kept: int, verdict: dict) -> int:
         return max(MIN_BLOCK, n_kept // 2)
 
-    def verdict(self, draws, trips, n_rungs, names) -> dict:
-        return _convergence(draws, trips, n_rungs, self.precision, names, None if self.counted is None else self.counted(draws), self.tests)
+    def verdict(self, draws, trips, n_rungs, names, arrivals=None) -> dict:
+        return _convergence(draws, trips, n_rungs, self.precision, names, None if self.counted is None else self.counted(draws), self.tests, arrivals)
 
     def status(self, verdict: dict, phase: str, n_kept: int) -> str:
         if verdict["converged"]:
@@ -1255,8 +1282,8 @@ class _FixedLength:
     def next_block(self, n_kept, verdict):
         return None
 
-    def verdict(self, draws, trips, n_rungs, names) -> dict:
-        return _convergence(draws[:, :self.n_draws], trips, n_rungs, self.precision, names)
+    def verdict(self, draws, trips, n_rungs, names, arrivals=None) -> dict:
+        return _convergence(draws[:, :self.n_draws], trips, n_rungs, self.precision, names, arrivals=arrivals)
 
     def status(self, verdict, phase, n_kept) -> str:
         return f"fixed length ({self.n_draws} draws per chain; for testing)"
@@ -1293,10 +1320,14 @@ def _join_replicas(parts):
 
 class _Record:
     """What is kept from the scans: the posterior rung's draws and (with a ladder) every rung's log-likelihood ratio, thinned
-    to at most `limit` per chain (the setting `max_kept`; None for no limit); and totals over every scan for the swap acceptance and the divergences."""
+    to at most `limit` per chain (the setting `max_kept`; None for no limit); and totals over every scan for the swap acceptance and the divergences.
+    With `peaks` (a search that found two or more peaks that matter, and a ladder): how many states have arrived from the
+    reference in each of those peaks, over every scan."""
 
-    def __init__(self, ladder: bool, divergences: bool, limit: int | None = MAX_KEPT):
+    def __init__(self, ladder: bool, divergences: bool, limit: int | None = MAX_KEPT, peaks: "_Search | None" = None):
         self.ladder, self.count_divergences, self.limit = ladder, divergences, limit
+        self.peaks = peaks if ladder else None
+        self.arrivals = None if self.peaks is None else np.zeros(len(self.peaks.matter), dtype=int)
         self.top, self.ell, self.index = [], [], []
         self.stride, self.scans, self.accept_sum, self.divergences, self.outside = 1, 0, 0.0, 0, 0   # outside: the divergences that are BROKE_OUTSIDE
         self.cut_off = 0   # trajectories that are CUT_OFF
@@ -1308,6 +1339,10 @@ class _Record:
             keep = index % self.stride == 0
             self.top.append(top[keep])
             self.index.append(index[keep])
+            if self.arrivals is not None:
+                scan, replica = np.nonzero(np.asarray(o["arrived"]))
+                if len(scan):
+                    self.arrivals += np.bincount(self.peaks.nearest(top[scan, replica]), minlength=len(self.arrivals))
             if self.ladder:
                 self.ell.append(np.asarray(o["ell"])[keep])
                 self.accept_sum = self.accept_sum + np.asarray(o["accept_prob"]).sum(axis=0)    # (replicas, rungs - 1)
@@ -1347,9 +1382,11 @@ class _Sampler:
     def __init__(self, size, step, reference, ell_fn, log_target, target_acceptance, hmc_max_steps, random_walk_steps,
                  dense: bool = False, names=None, logp_batch=None, runner: _Runner | None = None, climber: _Climber | None = None,
                  warmup_rhat: float = WARMUP_RHAT_LIMIT, ladder_after: int = ESCALATE_AFTER, max_kept: int | None = MAX_KEPT,
-                 raised_acceptance: float | None = None):
+                 raised_acceptance: float | None = None, peaks: "_Search | None" = None):
         """`raised_acceptance`: the acceptance the steps are tuned to again if too many trajectories break down during sampling
-        (`_steps_too_big`); None for never."""
+        (`_steps_too_big`); None for never. `peaks`: the search whose peaks that matter (two or more) a ladder is across, for
+        the count of arrivals in each (`_Record`); None where there are fewer."""
+        self.peaks = peaks
         self.size, self.step, self.reference, self.ell_fn, self.log_target = size, step, reference, ell_fn, log_target
         self.accept, self.raised_accept = target_acceptance, raised_acceptance
         self.da_init = dual_averaging_adaptation(target_acceptance)[0]   # the starting state does not depend on the acceptance aimed at
@@ -1452,6 +1489,7 @@ class _Sampler:
                 bottom, top = labels[:, 0], labels[:, -1]
                 rows = jnp.arange(R)
                 came_back = last_end[rows, bottom] == TOP
+                out["arrived"] = last_end[rows, top] == BOTTOM   # at the posterior rung, having been at the reference since it was last there
                 trips = trips + came_back.astype(int)
                 last_end = last_end.at[rows, bottom].set(BOTTOM)
                 last_end = last_end.at[rows, top].set(jnp.where(last_end[rows, top] == BOTTOM, TOP, last_end[rows, top]))
@@ -1538,7 +1576,7 @@ class _Sampler:
             if out_of_time:
                 history.append(entry)
                 cost["seconds"] = time.monotonic() - began
-                record = _Record(len(betas) > 1, self.step != "random_walk")
+                record = _Record(len(betas) > 1, self.step != "random_walk", peaks=self.peaks)
                 record.add(outs)
                 return self._result(record, betas, step_size, cost, history, track, rule, "warm-up", keep_ladder=False)
             if kind == "slow":
@@ -1573,7 +1611,7 @@ class _Sampler:
         # sampling: blocks until the convergence tests are met or time runs out
         cost["seconds"], began = time.monotonic() - began, time.monotonic()
         carry = carry_for(z, step_size, inv_mass, betas, track)
-        record = _Record(len(betas) > 1, self.step != "random_walk", None if isinstance(rule, _FixedLength) else self.max_kept)
+        record = _Record(len(betas) > 1, self.step != "random_walk", None if isinstance(rule, _FixedLength) else self.max_kept, self.peaks)
         n_scans, smaller = rule.first_block(), None
         while True:
             carry, new, out_of_time = run_scans(carry, n_scans, False, False)
@@ -1598,14 +1636,14 @@ class _Sampler:
                          smaller["step_after"], old_step, record.scans)
                 cost["seconds"], began = cost["seconds"] + time.monotonic() - began, time.monotonic()
                 if out_of_time:   # no draws with the smaller steps: what there is are the retuning's own
-                    record = _Record(len(betas) > 1, self.step != "random_walk")
+                    record = _Record(len(betas) > 1, self.step != "random_walk", peaks=self.peaks)
                     record.add(outs)
                     return self._result(record, betas, step_size, cost, history, track, rule, "warm-up", keep_ladder=False, smaller=smaller)
                 carry = carry_for(z, step_size, inv_mass, betas, track)
-                record = _Record(len(betas) > 1, self.step != "random_walk", None if isinstance(rule, _FixedLength) else self.max_kept)
+                record = _Record(len(betas) > 1, self.step != "random_walk", None if isinstance(rule, _FixedLength) else self.max_kept, self.peaks)
                 n_scans = rule.first_block()
                 continue
-            verdict = rule.verdict(record.draws(), int(np.sum(np.asarray(track[2]))), len(betas), self.names)
+            verdict = rule.verdict(record.draws(), int(np.sum(np.asarray(track[2]))), len(betas), self.names, record.arrivals)
             log.info("sampling: %d draws per chain%s, largest R-hat %.3f, smallest effective sample size %.0f, %.0f s of sampling so far%s",
                      record.scans, f" ({verdict['counted']} draws counted, which the tests are on)" if "counted" in verdict else "",
                      verdict["max_rhat"], verdict["min_ess"], time.monotonic() - began, "; converged" if verdict["converged"] else "")
@@ -1718,7 +1756,7 @@ class _Sampler:
             draws = draws[:, :rule.n_draws]
         R, n, d = draws.shape
         if verdict is None:
-            verdict = rule.verdict(draws, trips, n_rungs, self.names)
+            verdict = rule.verdict(draws, trips, n_rungs, self.names, record.arrivals)
         ladder, swap_acceptance, barrier = None, (), None
         if n_rungs > 1:
             accept = record.swap_acceptance()
@@ -1738,7 +1776,8 @@ class _Sampler:
                          f"mcmc ({self.step}, {n_rungs} rung{'s' if n_rungs > 1 else ''})",
                          {"chains": draws, "replicas": R, "step": self.step, "rungs": n_rungs, "betas": tuple(float(b) for b in betas),
                           "reference": self.reference.name if self.reference is not None else None, "swap_acceptance": swap_acceptance,
-                          "round_trips": trips if n_rungs > 1 else None, "barrier": barrier, "divergences": record.divergences,
+                          "round_trips": trips if n_rungs > 1 else None, "peak_arrivals": None if record.arrivals is None else record.arrivals.tolist(),
+                          "barrier": barrier, "divergences": record.divergences,
                           "divergences_outside": record.outside, "divergence_note": note, "smaller_steps": smaller,
                           "trajectories_cut_off": record.cut_off, "cut_off_note": cut_note,
                           "acceptance_target": self.accept if smaller is None else smaller["acceptance"],

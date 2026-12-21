@@ -12,22 +12,21 @@ met in use, is in decisions 121, 132 and 134. The items below keep their numbers
 to; each holds only what is still open.
 
 2. **The default sampler: what is still open.**
-   - **Between two peaks of unequal width a ladder can stop too early, with the wrong weights (measured 2026-12-20; a
-     decision is needed).** The test: two_peaks_d5 (weights 0.3 wide and 0.7 narrow; the narrow peak reached from 1
-     prior draw in 8,800), the default with the search asked for a peak that rare (40,524 climbs, 30 s), which finds
-     both peaks, after which the chains are run again with a ladder (11 rungs). Seed 0: converged after 1,012 draws a
-     chain, 65 s in all, weights 0.14 and 0.86, a mean 0.34 standard deviations off, spreads 0.76 of the truth:
-     confidently wrong. Seed 1: converged after 996,768 draws a chain, 450 s, weights 0.303 and 0.697, everything within
-     the limits. In November it was the same: one seed stopped as converged at 0.25 and 0.75, the other ran long. What
-     the two logs show: in seed 0 the effective sample size grew in step with the draws (170, 353, 501, 837, 1,302,
-     2,184) and the tests passed; in seed 1 it fell as draws were added (206, 141, 92), a slow movement having shown
-     itself, and the run went on until it was right. Round trips were as frequent in both (about 1 for every 7 to 9
-     draws). So the run that was right needed about a thousand times as many draws as the one that stopped, and the
-     convergence tests cannot see a slow movement that did not happen to show in the draws they had (likely the known
-     weakness of tempering between peaks of unequal width: Woodard, Schmidler and Huber 2009). Not tried: requiring the
-     tests to pass in consecutive blocks; a test on the share of draws in each peak; comparing the chains' shares with
-     the shares the search's normal approximations give (0.3 and 0.7 exactly here), and not calling a run converged
-     where they disagree.
+   - **The reference of a ladder across peaks (measured 2026-12-21; a decision is needed).** A ladder between peaks of
+     unequal width no longer stops early with the wrong weights: it has not converged until each peak has had 20
+     arrivals from the reference (decision 136). What is left is the cost. The reference decides how often a state
+     arrives in each peak, and a proper model's ladder takes the prior. Measured on two_peaks_d5 (weights 0.3 wide and
+     0.7 narrow), 8 seeds, the benchmark's precision, in a scratch copy of the sampler. The prior: 11 rungs, 1 arrival
+     in 170 in the narrow peak, the tests rightly passed after 665,000 to 1,000,000 draws a chain. One normal fitted
+     over both peaks, which is what an improper model's ladder takes (`reference="fitted"`): 7 rungs, 1 arrival in 13,
+     passed after 25,929 to 38,893 draws, every seed right. A mixture of the normal approximations at the two peaks,
+     each inflated as the single normal is, with equal weights: 5 rungs, 6 arrivals in 10, passed after 2,277 to 3,415
+     draws, every seed right (largest error in a share 0.026). The same with the search's shares as the weights: 7
+     arrivals in 10, the same number of draws. So against the prior a fitted normal needs about 25 times fewer draws and
+     a mixture about 300 times fewer. The target is itself a mixture of normals, so a mixture reference is at its best
+     here. Not decided: whether a ladder across peaks the search found takes the mixture as its reference whatever the
+     prior. Against it: the prior reaches every part of the space, and a reference fitted to the peaks found reaches
+     only those. Not tried: peaks far from normal; more than two peaks; a peak with a small share.
    - **Two benchmark results that are confidently wrong with no known cause.** The small stochastic volatility model,
      both seeds: one spread 18% too wide, as in November (21 to 25% then), where the reference spread may itself be off;
      no broken trajectory. Student t in 10 dimensions, one seed of two: one spread 17% too wide against a limit of 10%
