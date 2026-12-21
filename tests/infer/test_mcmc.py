@@ -20,7 +20,7 @@ from mutatis.infer.estimate import choose_method, estimate
 from mutatis.infer.evidence import evidence
 from mutatis.infer.mcmc import (CALL_SECONDS, CHUNK, MAX_WINDOW, SHAPE_DRAWS_PER_UNKNOWN, MCMCError, NotConvergedWarning, Reference,
                                 _call_sizes, _Climber, _convergence, _Counted, _FixedLength, _group_peaks, _plan, _Record, _respace,
-                                _Runner, _Sampler, _Search, _search_statement, _starts_at_peaks, _fit_to_draws, _fitted_reference, _UntilConverged, _window_shape, _windows,
+                                _Runner, _Sampler, _Search, _search_statement, _starts_at_peaks, _fit_to_draws, _fitted_reference, _arrivals_wanted, _UntilConverged, _window_shape, _windows,
                                 _Tests, climbs_needed, hardware, mcmc, split_rhat, BROKE_INSIDE, BROKE_OUTSIDE, CUT_OFF, HELD, _cut_off_note, _divergence_note, _steps_too_big)
 from mutatis.numerics.parallel import Local, compile_program
 from mutatis.infer.problem import build_problem
@@ -135,14 +135,25 @@ def test_each_point_belongs_to_the_peak_whose_normal_approximation_is_highest_th
 
 def test_a_ladder_across_peaks_has_not_converged_until_each_has_had_arrivals_from_the_reference():
     """Independent draws that pass every other test, with enough round trips: converged where no arrivals are counted and
-    where each peak has had 20; not where one has had fewer, with a finding that names it and the count."""
+    where each peak has had as many as its share of the draws asks for at the precision; not where one has had fewer, with
+    a finding that names it, its share and the counts."""
     draws = np.random.default_rng(0).normal(size=(4, 2000, 3))
     assert _convergence(draws, 8, 10, 0.025)["converged"]
-    assert _convergence(draws, 8, 10, 0.025, arrivals=np.array([20, 350]))["converged"]
+    assert _convergence(draws, 8, 10, 0.025, arrivals=np.array([20, 350]))["converged"]                 # no shares given: 20 for every peak
     short = _convergence(draws, 8, 10, 0.025, arrivals=np.array([124, 4, 60]))
-    assert not short["converged"] and len(short["findings"]) == 1
-    assert short["findings"][0].startswith("4 arrivals from the reference in peak 2 of the 3 that matter (want at least 20 in each; the others had 124, 60)")
+    assert not short["converged"] and len(short["findings"]) == 1 and short["peak_arrivals_wanted"] == [20, 20, 20]
+    assert short["findings"][0].startswith("4 arrivals from the reference in peak 2 of the 3 that matter (want at least 20; every peak: 124 of 20, 4 of 20, 60 of 20)")
     assert _convergence(draws, 8, 10, 0.025, arrivals=np.array([124, 4, 60]), tests=_Tests(peak_arrivals=4))["converged"]
+    # with shares: 2 p (1 - p) / precision^2, so 672 for 0.7 and for 0.3 at a precision of 0.025, 63 for 0.02, and 20 at the least
+    np.testing.assert_array_equal(_arrivals_wanted(np.array([0.7, 0.3]), 2, 0.025), [672, 672])
+    np.testing.assert_array_equal(_arrivals_wanted(np.array([0.98, 0.02]), 2, 0.025), [63, 63])
+    np.testing.assert_array_equal(_arrivals_wanted(np.array([0.999, 0.001]), 2, 0.025), [20, 20])
+    np.testing.assert_array_equal(_arrivals_wanted(np.array([0.7, 0.3]), 2, 0.05), [168, 168])
+    np.testing.assert_array_equal(_arrivals_wanted(np.array([0.5, 0.3, 0.2]), 3, 0.05, fewest=250), [250, 250, 250])
+    weighed = lambda arrivals: _convergence(draws, 8, 10, 0.025, arrivals=np.array(arrivals), shares=np.array([0.98, 0.02]))
+    assert weighed([63, 63])["converged"] and weighed([5000, 63])["peak_arrivals_wanted"] == [63, 63]
+    few = weighed([5000, 34])
+    assert not few["converged"] and few["findings"][0].startswith("34 arrivals from the reference in peak 2 of the 2 that matter, which has 0.02 of the draws (want at least 63; every peak: 5000 of 63, 34 of 63)")
 
 
 def test_arrivals_are_counted_by_peak_over_every_scan():
@@ -151,15 +162,18 @@ def test_arrivals_are_counted_by_peak_over_every_scan():
     search = _two_peak_search()
     record = _Record(ladder=True, divergences=True, limit=100, peaks=search)
     rng = np.random.default_rng(0)
-    expected = np.zeros(2, int)
+    expected, visits = np.zeros(2, int), np.zeros(2, int)
     for _ in range(12):                                     # 300 scans of 4 replicas, kept every 4th
         top = np.where(rng.uniform(size=(25, 4, 1)) < 0.2, [10.0, 0.0], [0.0, 0.0]) + 0.1 * rng.normal(size=(25, 4, 2))
         arrived = rng.uniform(size=(25, 4)) < 0.3
         record.add([{"top": top, "ell": rng.normal(size=(25, 4, 3)), "accept_prob": np.full((25, 4, 2), 0.5), "divergent": np.ones((25, 4, 2), bool), "arrived": arrived}])
         expected += [int(np.sum(arrived & (top[:, :, 0] < 5.0))), int(np.sum(arrived & (top[:, :, 0] > 5.0)))]
+        visits += [int(np.sum(top[:, :, 0] < 5.0)), int(np.sum(top[:, :, 0] > 5.0))]
     assert record.stride == 4 and expected.sum() > 300 and min(expected) > 20
     np.testing.assert_array_equal(record.arrivals, expected)
+    np.testing.assert_allclose(record.shares(), visits / 1200.0)           # of all 300 scans of 4 replicas, kept or not
     assert _Record(ladder=True, divergences=True).arrivals is None and _Record(ladder=False, divergences=True, peaks=search).arrivals is None
+    assert _Record(ladder=True, divergences=True).shares() is None
 
 
 def test_kept_draws_are_thinned_past_the_limit_and_totals_count_every_scan():

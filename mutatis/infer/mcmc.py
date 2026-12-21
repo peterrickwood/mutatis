@@ -66,7 +66,11 @@ warm-up finds separate peaks (decision 82).
   chains, started alike, agree with each other. On two peaks of unequal width every other test has passed with the wrong
   weights while one peak had had 0 to 4 arrivals. So each arrival at the posterior rung of a state that has been at the
   reference since it was last there is counted, for the peak it lands in (the peak whose normal approximation gives the
-  point the highest density), and the tests are not met until each peak that matters has had `PEAK_ARRIVALS` (20) of them.
+  point the highest density), and the tests are not met until each peak that matters has had enough of them for the
+  precision asked: 2 p (1 - p) / precision^2, p being the peak's share of the posterior rung's draws, and never fewer than
+  `PEAK_ARRIVALS` (20). A share learned from N arrivals is off by about sqrt(2 / N) in proportion, which puts an error of
+  at most sqrt(2 p (1 - p) / N) posterior standard deviations in a mean; the effective sample size does not show it
+  (decision 138: with 20 for every peak, a peak with 0.02 of the probability passed with its share half as large again).
   Not checked where the run knows fewer than two peaks (a ladder added because the chains disagreed).
   `rungs="decide"` (the default): no ladder unless the data call for one: the search found two or more peaks that matter,
   or during warm-up the chains settle in separate peaks, or still disagree after `ladder_after` (1,000) scans of warm-up. Plain chains
@@ -134,7 +138,7 @@ RHAT_LIMIT = 1.01             # the default of the setting `rhat`: every unknown
 WARMUP_RHAT_LIMIT = 1.05      # the default of the setting `warmup_rhat`. Over one warm-up window: the chains have found the same distribution
 TAIL_ESS = 400                # the default of the setting `tail_ess` (Vehtari and others, 2021)
 ROUND_TRIPS_PER_REPLICA = 2   # the default of the setting `round_trips`. With a ladder: states have travelled from the reference end to the posterior end and back
-PEAK_ARRIVALS = 20            # with a ladder across peaks: arrivals from the reference each peak that matters must have had before the tests are met (decision 136)
+PEAK_ARRIVALS = 20            # with a ladder across peaks: the fewest arrivals from the reference each peak that matters must have had before the tests are met (decisions 136 and 138)
 VALLEY = 2.0                  # the default of the setting `valley`: the log-density dip on the line between two points that puts them in different peaks
 SEARCH_BATCH = 8              # starting draws are made this many at a time
 MINOR_PEAK = 1e-4             # the default of the setting `minor_peak`: a peak with less than this share of the probability (normal approximation at each peak) gets no chains
@@ -913,7 +917,7 @@ class _Tests:
     tail_ess: int = TAIL_ESS
     round_trips: int = ROUND_TRIPS_PER_REPLICA
     warmup_rhat: float = WARMUP_RHAT_LIMIT
-    peak_arrivals: int = PEAK_ARRIVALS   # not a setting of `mcmc`
+    peak_arrivals: int = PEAK_ARRIVALS   # the fewest for any peak; not a setting of `mcmc`
 
 
 @dataclass(frozen=True)
@@ -1150,11 +1154,12 @@ def _window_shape(count, total, second, old, dense: bool) -> np.ndarray:
 # ---------------------------------------------------------------------------------------------------------- stopping rules
 
 def _convergence(draws: np.ndarray, trips: int, n_rungs: int, precision: float, names=None, counted: np.ndarray | None = None,
-                 tests: "_Tests | None" = None, arrivals: np.ndarray | None = None) -> dict:
+                 tests: "_Tests | None" = None, arrivals: np.ndarray | None = None, shares: np.ndarray | None = None) -> dict:
     """The convergence tests on the kept draws (chains, draws, unknowns): which are met, and the numbers behind them. With
     `counted` (chains, draws), the tests are on the counted draws alone, and the result says how many those are. `tests`:
     how strict they are (the defaults if not given). `arrivals`: with a ladder across peaks, how many states have come from
-    the reference into each peak that matters (None where that is not counted)."""
+    the reference into each peak that matters (None where that is not counted); `shares`: each of those peaks' share of the
+    posterior rung's draws, which sets how many arrivals it needs (`_arrivals_wanted`; the fewest for any peak if not given)."""
     tests = tests or _Tests()
     R, n, d = draws.shape
     names = names or tuple(f"z[{i}]" for i in range(d))
@@ -1176,13 +1181,28 @@ def _convergence(draws: np.ndarray, trips: int, n_rungs: int, precision: float, 
         unmet.append(f"tail effective sample size {np.min(tail):.0f} for {names[int(np.argmin(tail))]} (want at least {tests.tail_ess:g})")
     if n_rungs > 1 and trips < tests.round_trips * R:
         unmet.append(f"{trips} round trips between the reference and the posterior (want at least {tests.round_trips * R})")
-    if arrivals is not None and np.min(arrivals) < tests.peak_arrivals:
-        fewest = int(np.argmin(arrivals))
-        unmet.append(f"{int(arrivals[fewest])} arrivals from the reference in peak {fewest + 1} of the {len(arrivals)} that matter (want at least "
-                     f"{tests.peak_arrivals} in each; the others had {', '.join(str(int(a)) for i, a in enumerate(arrivals) if i != fewest)}): until then the "
-                     "weights between the peaks are those of where the chains were started")
-    return {"converged": not unmet, "findings": unmet, "max_rhat": float(np.max(rhat)), "min_ess": float(np.min(ess)),
-            "min_tail_ess": float(np.min(tail))} | ({} if counted is None else {"counted": int(np.sum(counted))})
+    wanted = None if arrivals is None else _arrivals_wanted(shares, len(arrivals), precision, tests.peak_arrivals)
+    if arrivals is not None and np.any(arrivals < wanted):
+        short = int(np.argmin(arrivals / wanted))
+        share = "" if shares is None else f", which has {shares[short]:.3g} of the draws"
+        unmet.append(f"{int(arrivals[short])} arrivals from the reference in peak {short + 1} of the {len(arrivals)} that matter{share} (want at least "
+                     f"{int(wanted[short])}; every peak: {', '.join(f'{int(a)} of {int(w)}' for a, w in zip(arrivals, wanted))}): until then the "
+                     "weights between the peaks are not known to the precision asked")
+    return ({"converged": not unmet, "findings": unmet, "max_rhat": float(np.max(rhat)), "min_ess": float(np.min(ess)), "min_tail_ess": float(np.min(tail))}
+            | ({} if counted is None else {"counted": int(np.sum(counted))}) | ({} if wanted is None else {"peak_arrivals_wanted": wanted.tolist()}))
+
+
+def _arrivals_wanted(shares: np.ndarray | None, n_peaks: int, precision: float, fewest: int = PEAK_ARRIVALS) -> np.ndarray:
+    """How many arrivals from the reference each peak must have had for its weight to be known to the precision asked: with
+    the share p of the draws, 2 p (1 - p) / precision^2, and never less than `fewest`. The reason: a weight learned from N
+    arrivals is off by about sqrt(2 / N) of itself (the count of arrivals varies as its square root, and how long each
+    arriving state then stays varies about as much again), a change of dp in a peak's weight moves a mean by at most
+    dp / sqrt(p (1 - p)) posterior standard deviations (the peaks being what spreads the posterior), and the mean is to be
+    right to `precision` of them."""
+    if shares is None:
+        return np.full(n_peaks, fewest, dtype=int)
+    shares = np.asarray(shares, dtype=float)
+    return np.maximum(fewest, np.ceil(2.0 * shares * (1.0 - shares) / precision**2)).astype(int)
 
 
 def _steps_too_big(inside: int, trajectories: int) -> bool:
@@ -1266,8 +1286,8 @@ class _UntilConverged:
     def next_block(self, n_kept: int, verdict: dict) -> int:
         return max(MIN_BLOCK, n_kept // 2)
 
-    def verdict(self, draws, trips, n_rungs, names, arrivals=None) -> dict:
-        return _convergence(draws, trips, n_rungs, self.precision, names, None if self.counted is None else self.counted(draws), self.tests, arrivals)
+    def verdict(self, draws, trips, n_rungs, names, arrivals=None, shares=None) -> dict:
+        return _convergence(draws, trips, n_rungs, self.precision, names, None if self.counted is None else self.counted(draws), self.tests, arrivals, shares)
 
     def status(self, verdict: dict, phase: str, n_kept: int) -> str:
         if verdict["converged"]:
@@ -1299,8 +1319,8 @@ class _FixedLength:
     def next_block(self, n_kept, verdict):
         return None
 
-    def verdict(self, draws, trips, n_rungs, names, arrivals=None) -> dict:
-        return _convergence(draws[:, :self.n_draws], trips, n_rungs, self.precision, names, arrivals=arrivals)
+    def verdict(self, draws, trips, n_rungs, names, arrivals=None, shares=None) -> dict:
+        return _convergence(draws[:, :self.n_draws], trips, n_rungs, self.precision, names, arrivals=arrivals, shares=shares)
 
     def status(self, verdict, phase, n_kept) -> str:
         return f"fixed length ({self.n_draws} draws per chain; for testing)"
@@ -1339,12 +1359,13 @@ class _Record:
     """What is kept from the scans: the posterior rung's draws and (with a ladder) every rung's log-likelihood ratio, thinned
     to at most `limit` per chain (the setting `max_kept`; None for no limit); and totals over every scan for the swap acceptance and the divergences.
     With `peaks` (a search that found two or more peaks that matter, and a ladder): how many states have arrived from the
-    reference in each of those peaks, over every scan."""
+    reference in each of those peaks, and how many of the posterior rung's draws were in each, over every scan."""
 
     def __init__(self, ladder: bool, divergences: bool, limit: int | None = MAX_KEPT, peaks: "_Search | None" = None):
         self.ladder, self.count_divergences, self.limit = ladder, divergences, limit
         self.peaks = peaks if ladder else None
         self.arrivals = None if self.peaks is None else np.zeros(len(self.peaks.matter), dtype=int)
+        self.visits = None if self.peaks is None else np.zeros(len(self.peaks.matter), dtype=int)   # the posterior rung's draws in each peak
         self.top, self.ell, self.index = [], [], []
         self.stride, self.scans, self.accept_sum, self.divergences, self.outside = 1, 0, 0.0, 0, 0   # outside: the divergences that are BROKE_OUTSIDE
         self.cut_off = 0   # trajectories that are CUT_OFF
@@ -1357,9 +1378,9 @@ class _Record:
             self.top.append(top[keep])
             self.index.append(index[keep])
             if self.arrivals is not None:
-                scan, replica = np.nonzero(np.asarray(o["arrived"]))
-                if len(scan):
-                    self.arrivals += np.bincount(self.peaks.nearest(top[scan, replica]), minlength=len(self.arrivals))
+                where = self.peaks.nearest(top.reshape(-1, top.shape[-1])).reshape(top.shape[:2])
+                self.visits += np.bincount(where.reshape(-1), minlength=len(self.visits))
+                self.arrivals += np.bincount(where[np.asarray(o["arrived"])], minlength=len(self.arrivals))
             if self.ladder:
                 self.ell.append(np.asarray(o["ell"])[keep])
                 self.accept_sum = self.accept_sum + np.asarray(o["accept_prob"]).sum(axis=0)    # (replicas, rungs - 1)
@@ -1383,6 +1404,10 @@ class _Record:
 
     def swap_acceptance(self) -> np.ndarray:
         return np.mean(self.accept_sum, axis=0) / self.scans
+
+    def shares(self) -> np.ndarray | None:
+        """Each peak's share of the posterior rung's draws so far (None where arrivals are not counted)."""
+        return None if self.visits is None else self.visits / max(int(self.visits.sum()), 1)
 
 
 @dataclass
@@ -1660,7 +1685,7 @@ class _Sampler:
                 record = _Record(len(betas) > 1, self.step != "random_walk", None if isinstance(rule, _FixedLength) else self.max_kept, self.peaks)
                 n_scans = rule.first_block()
                 continue
-            verdict = rule.verdict(record.draws(), int(np.sum(np.asarray(track[2]))), len(betas), self.names, record.arrivals)
+            verdict = rule.verdict(record.draws(), int(np.sum(np.asarray(track[2]))), len(betas), self.names, record.arrivals, record.shares())
             log.info("sampling: %d draws per chain%s, largest R-hat %.3f, smallest effective sample size %.0f, %.0f s of sampling so far%s",
                      record.scans, f" ({verdict['counted']} draws counted, which the tests are on)" if "counted" in verdict else "",
                      verdict["max_rhat"], verdict["min_ess"], time.monotonic() - began, "; converged" if verdict["converged"] else "")
@@ -1773,7 +1798,7 @@ class _Sampler:
             draws = draws[:, :rule.n_draws]
         R, n, d = draws.shape
         if verdict is None:
-            verdict = rule.verdict(draws, trips, n_rungs, self.names, record.arrivals)
+            verdict = rule.verdict(draws, trips, n_rungs, self.names, record.arrivals, record.shares())
         ladder, swap_acceptance, barrier = None, (), None
         if n_rungs > 1:
             accept = record.swap_acceptance()

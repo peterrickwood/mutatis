@@ -2339,3 +2339,33 @@ main one. With 0.02 and 0.98, in two of four runs by the fitted reference and in
 out 0.027 to 0.030 and the spreads 4 to 17% too wide (one of the fitted runs and the prior run beyond the limit of 10%),
 every test passed, with 30 to 34 arrivals in the small peak in the fitted runs: the share's error is what that many
 arrivals give, about the square root of 2 over their number in proportion, and more than the effective sample size says.
+
+**138. How many arrivals a peak must have had follows from its share and the precision asked, and is never fewer than 20
+(2026-12-21; decided by Peter).** This changes the number in decision 136. The reason: with 20 for every peak, runs on
+two peaks with 0.02 and 0.98 of the probability, 10 apart, passed every test with 21 to 34 arrivals in the small peak
+and its share at 0.015 to 0.030, and with spreads up to 15% off (decision 137). A share learned from N arrivals is off
+by about the square root of 2 / N of itself: the count of arrivals varies as its square root, and how long each arriving
+state then stays at the posterior varies about as much again. A change of dp in a peak's weight moves a mean by at most
+dp over the square root of p (1 - p) posterior standard deviations, p being the peak's share, since the peaks are what
+spreads the posterior. So for a mean to be right to the precision asked each peak needs 2 p (1 - p) / precision^2
+arrivals: 672 for a share of 0.7 or 0.3 at the benchmark's precision of 0.025 (the right runs of decision 136 had 451 to
+1,007 in the narrow peak when they passed), 168 at the default of 0.05, 63 for a share of 0.02, and the least, 20, for a
+share of 0.001. The factor 2 is a rough argument, checked on two targets only. Built: the record counts the posterior
+rung's draws in each peak over every scan, for the shares; `_arrivals_wanted` gives the number for each peak; the
+finding names the peak that is furthest short, its share, and what every peak has had and needs; the numbers wanted are
+in the diagnostics (`peak_arrivals_wanted`). Measured after it, two seeds each, in scratch: the peak with 0.02 (wide
+main peak, and narrow main peak) converged after 2,277 draws a chain where it had after 675 to 1,012, with 82 to 97
+arrivals in the small peak and its share at 0.020 to 0.025; means within 0.03 standard deviations; spreads 0 to 10%
+wide, one run of the four at 10.2% against the benchmark's limit of 10%. That limit is on the spread, which this rule
+does not aim at: on this target the spread hangs on the small share, and 1,600 independent draws would miss the limit
+about one time in four. The other cases of decision 137 are as accurate as they were (one took one block more), and so
+are the six benchmark runs with a ladder (the equal peaks one block more: 3,415 and 5,122 draws).
+
+**139. A peak the search misses is accepted as missed: the ladder is for weighing the peaks that were found (2026-12-21;
+decided by Peter).** The question: a reference fitted to the peaks found reaches only those, where a ladder to the prior
+reaches every part of the space in time (on three peaks a ladder to the prior weighed all three though its search had
+found two; decision 137). The proposal was to keep the prior as one more component of the fitted reference. Not done,
+and not to be tried: a ladder from the prior is the wasteful thing decision 137 left (1 arrival in 170 in the narrow
+peak), finding peaks is the search's work, and what the search may have missed is stated by every run and accepted
+(decision 121). So the cost of a missed peak is known and stated, and a caller who wants the prior's reach can ask for
+it (`reference="prior"`).
