@@ -2452,3 +2452,55 @@ volatilities, tested against the model's prior written out directly at 64 bits (
 rounding) with the mean integrated numerically; the averaging over draws, on two paths; the grid at twice the points
 (medium); and that the reference is the Gym's but for that one quantity, with the Gym's values for it many standard
 errors from the computed ones and its values for the other two within 3.
+
+**142. A run has not converged until each unknown's spread is known to the precision asked; a run whose trajectories
+keep breaking down is left as it is (2026-12-22; decided by Peter; closes the last two points of parked item 2).**
+Before: the convergence tests were on means and on the chains agreeing, so a run could stop with a spread known far less
+well than its means (decision 141). Now, as well: the standard error of each unknown's standard deviation must be at
+most `precision` of that standard deviation, as the standard error of each mean must be at most `precision` standard
+deviations. The variance is the mean of the squared deviations from the mean, so its standard error is their standard
+deviation over the square root of their effective sample size, and the standard deviation's, as a share of itself, is
+half the variance's: sqrt(kurtosis - 1) / (2 sqrt(effective sample size of the squared deviations))
+(`convergence.spread_error`; for independent normal draws 1 / sqrt(twice their number); with counted draws, of the
+spread among those). No setting was added: the rule follows `precision`. A run's diagnostics carry the largest such
+error (`max_spread_error`), and a run that stops short names the unknown and the error. Considered and not taken: asking
+for as many effective draws for the spread as for the mean. Measured on one run each of 25 targets it would have
+lengthened 19, by a median of 1.7 times over all 25, most on targets close to normal, which do not need it (a normal's
+spread needs half the effective draws its mean does), and on the long Student-t run cut into runs it still left 1 of 15
+outside the benchmark's limit (the rule taken: 0 of 15, at a median of 1.07 times over the 25). Measured after the
+build, the short suite before and after (`short-8` and `short-9`; default method, 2 seeds, 38 runs): accurate 32, from
+28; confidently wrong 4, from 8; not converged 2, as before. Made right: both Student-t runs (spreads 1.08 to 1.33 and
+0.89 to 1.01 of the truth before; 1.00 to 1.03 and 0.98 to 1.03 after), the strong banana's wrong seed (up to 1.13; now
+0.94 to 0.98) and one run of the normal with widely differing scales (a mean 0.107 standard deviations off, now 0.057,
+from the extra draws). The four still wrong are on the narrow second peak the search misses (the limit accepted in
+decision 121). The cost in gradients, after over before, for the 36 runs converged both times: median 1.28; 14 runs the
+same (two peaks, the hidden-level and forward-looking models, the normal in 2 dimensions); the 14 on targets close to
+normal 1.2 to 1.7; the mild banana 3.1 and 4.9; Student t 4.6 and 19; the strong banana 10 and 875. That last run went
+from 13 s to 323 s: at 38,893 draws a chain the spread's error was just over the limit, at 58,339 it was 11.7% and the
+effective draws for the means had fallen from 6,430 to 1,478, the chains having reached a far part of the banana they
+had not been in, and it took 7.5 million draws a chain to settle. The answer it had given before, after 7,683 draws, had
+spreads 3 to 8% narrow; the long one's are within 2%. So the rule caught chains that had not been everywhere; on a slow
+model such a run ends at its time limit and says "not converged", naming the spread. The small stochastic volatility
+model (one run): 25,929 draws a chain where it took 11,524, 356 s for 306, accurate. Limits. The cost has no ceiling on
+a heavy-tailed or strongly curved posterior. The rule rests on the fourth moment, which on such a posterior is itself
+poorly known: where the draws so far understate it, the run stops as early as it did before. A quantity whose spread
+does not exist (tails like a Cauchy's) can never pass: such a run said "converged" before, and now uses its whole time
+limit and says "not converged", naming the quantity. The demonstrations' models have not been estimated again with the
+rule. *Trajectories that keep breaking down.* Met in decision 141: the stochastic volatility model written through
+standard normal shocks said "converged" with one spread 27% narrow, 1.1% of its trajectories broken after the steps had
+been made smaller. Is there a sign in the broken trajectories that tells such a run from accurate ones? Measured on that
+run and six others, five of them accurate: none. Not their share (accurate runs up to 0.57%; decision 113 had 6.3%
+before steps were made smaller). Not where they start (in every run far out along one unknown, 2 to 5 standard
+deviations from the centre). Not how closed that region is (of the trajectories started in the worst 1% tail of one
+unknown, 27% broke in that run, 23% in an accurate one, 12 to 15% in three other accurate ones, 2 to 3% on the strong
+banana, one of whose two runs was wrong). So they stay a warning (decision 113). Tried: still smaller steps (an
+acceptance of 0.99) on that run, one seed: 0.4% of trajectories broken, the spread 0.92 of the exact one, the
+persistence above 0.99 in 3.7% of draws (exact 3.5%; 1.9% before), at about 2.2 times the work a draw; on a second seed
+neither setting came through warm-up in 1,500 s. A second cut of the steps where trajectories go on breaking was not
+built (Peter: "no dont do a second step reduction, let's just accept what we have now"), and the question is not kept
+open. Noted: under the new rule that run would not have stopped where it did (the spread's error for the quantity was
+3.2% against 2.5%); whether it would then have come right was not run. Tests: the reported error against how much the
+standard deviation varies over 1,000 simulated sets of chains (independent, autocorrelated, heavy-tailed, skewed, and
+counted draws: within 4%); the formula for normal draws; an unknown that never moves; the convergence tests on a
+heavy-tailed unknown whose means are known and whose spread is not; and, medium, the sampler on the benchmark's Student
+t, which goes on until the spreads are known.

@@ -87,6 +87,29 @@ def test_convergence_tests():
     ladder = _convergence(rng.normal(size=(4, 2000, 3)), 3, 10, 0.025)         # a ladder needs 2 round trips per replica
     assert not ladder["converged"] and "round trips" in " ".join(ladder["findings"])
     assert _convergence(rng.normal(size=(4, 2000, 3)), 8, 10, 0.025)["converged"]
+    # a heavy-tailed unknown: the means are known (8,000 independent draws) but its spread, which a few far draws carry, is not
+    heavy = rng.normal(size=(4, 2000, 3))
+    heavy[:, :, 1] = np.exp(heavy[:, :, 1])
+    spread = _convergence(heavy, 0, 1, 0.025)
+    assert not spread["converged"] and len(spread["findings"]) == 1 and "standard deviation of z[1]" in spread["findings"][0], spread["findings"]
+    assert spread["max_spread_error"] > 0.025 > good["max_spread_error"] > 0.0
+
+
+@pytest.mark.medium
+def test_the_sampler_goes_on_until_the_spread_of_a_heavy_tailed_target_is_known():
+    """Student t in 10 dimensions with 5 degrees of freedom (the benchmark's): the means are known long before the spreads
+    (a draw is worth 1.2 to 1.7 independent draws for a mean and about 0.3 for a squared deviation), and before decision
+    142 the sampler stopped then, with a spread up to 33% off. Now it goes on until each standard deviation's own standard
+    error is within the precision asked; the spreads are then right to within 4 of those, and the means are known far
+    better than was asked, because the spread decided when to stop."""
+    from benchmarks.samplers.targets import build
+
+    target = build("student_t_d10")
+    posterior = mcmc(target, jax.random.key(11), precision=0.05, max_seconds=300.0)
+    d = posterior.diagnostics
+    assert d["converged"] and d["max_spread_error"] <= 0.05 and d["min_ess"] > 2 * 400, d["status"]
+    spreads = np.asarray(posterior.particles).std(axis=0) / target.reference.sd
+    assert np.all(np.abs(spreads - 1.0) < 4 * 0.05), spreads
 
 
 def _two_peak_search(**settings):

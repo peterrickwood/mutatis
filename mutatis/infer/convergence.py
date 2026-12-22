@@ -7,6 +7,13 @@ dominated the run time on cheap targets. NumPy needs no compilation.
 
 All functions take draws of shape (chains, draws, unknowns) and return one value per unknown.
 
+`spread_error` is not in that paper's set: the diagnostics above say how well the draws know each mean, and a spread can be
+known far less well (a heavy-tailed unknown: few draws are far out, and they carry much of the variance). The variance is
+the mean of the squared deviations from the mean, so its standard error is their standard deviation divided by the square
+root of their effective sample size; the standard deviation's standard error, as a share of itself, is half the
+variance's: sqrt(kurtosis - 1) / (2 sqrt(effective sample size of the squared deviations)). For independent normal draws
+that is 1 / sqrt(2 x draws).
+
 `counted_diagnostics` gives the same three numbers for a subset of the draws: those that `counted` (chains, draws) marks.
 It is for draws that are sampled from one distribution and then kept only where a condition holds (the specification's
 restrictions, decision 105): what must have converged is the kept draws, and a chain can pass every test on all its draws
@@ -144,3 +151,16 @@ def counted_diagnostics(draws: np.ndarray, counted: np.ndarray, prob: float = 0.
     low, high = np.quantile(inside, (1.0 - prob) / 2.0, axis=0), np.quantile(inside, (1.0 + prob) / 2.0, axis=0)
     tail = np.minimum(counted_ess((x <= low).astype(float), c), counted_ess((x >= high).astype(float), c))
     return rhat, counted_ess(scores, c), np.where(np.any(np.isnan(x), axis=(0, 1)), np.nan, tail)
+
+
+def spread_error(draws: np.ndarray, counted: np.ndarray | None = None) -> np.ndarray:
+    """The standard error of each unknown's standard deviation as a share of that standard deviation (see the module's
+    description), from the chains cut in halves as the other diagnostics are. With `counted` (chains, draws): of the
+    standard deviation among the counted draws. Infinite for an unknown that never moves or has a draw that is not a number."""
+    x = _split(np.asarray(draws, dtype=float))
+    c = np.ones(x.shape[:2], dtype=bool) if counted is None else _split(np.asarray(counted, dtype=bool)[..., None])[..., 0]
+    squared = (x - x[c].mean(axis=0)) ** 2
+    variance, fourth = squared[c].mean(axis=0), (squared[c] ** 2).mean(axis=0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        error = np.sqrt(np.maximum(fourth / variance**2 - 1.0, 0.0) / (4.0 * counted_ess(squared, c)))
+    return np.where(np.isnan(error), np.inf, error)

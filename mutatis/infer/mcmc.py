@@ -91,7 +91,9 @@ warm-up finds separate peaks (decision 82).
   count has settled. Sampling then runs in blocks, each at least half as long as all before it, until every unknown has
   rank-normalised split R-hat below `rhat` (1.01), a bulk effective sample size of at least (1 / precision)^2 (so the Monte Carlo
   error of each posterior mean is at most `precision` posterior standard deviations; 400 at the default 0.05, decision 83),
-  a tail effective sample size of at least `tail_ess` (400; together the minimum Vehtari and others, 2021, recommend), and, with a
+  a tail effective sample size of at least `tail_ess` (400; together the minimum Vehtari and others, 2021, recommend), a
+  standard deviation whose own standard error is at most `precision` of it (`convergence.spread_error`: the spread known as
+  well as the mean, which on a heavy-tailed unknown takes many more draws; decision 142), and, with a
   ladder, at least `round_trips` (2) round trips per replica from the reference end to the posterior end and back. A ladder across
   two or more peaks that matter must also have brought at least 20 states from the reference into each of them (see "Arrivals" below). If `max_seconds` runs out first, the draws so far are returned with `converged` False, a
   `status` saying what was not met, and a `NotConvergedWarning`. At most `max_kept` (50,000; or "all", for no limit) draws per chain are kept: past that the
@@ -124,7 +126,7 @@ import optax
 from blackjax.adaptation.step_size import dual_averaging_adaptation
 
 from mutatis import _jax_config  # noqa: F401
-from mutatis.infer.convergence import bulk_ess, counted_diagnostics, split_rhat, tail_ess
+from mutatis.infer.convergence import bulk_ess, counted_diagnostics, split_rhat, spread_error, tail_ess
 from mutatis.infer.posterior import Posterior, SettingError
 from mutatis.numerics.batching import hessian, one_at_a_time
 from mutatis.numerics.parallel import Local, Workers, compile_program, usable_cores, usable_cpus
@@ -231,8 +233,9 @@ def mcmc(problem, key, step: str = "nuts", rungs="decide", reference: str = "aut
     the peak search): a posterior like the one returned, whose status says it is a first answer. Its draws are the ones
     returned in the end unless later climbs find another peak that matters (decision 114). The caller can show or store it.
 
-    How strict the convergence tests are: `rhat` (R-hat below it, for every unknown), `precision` and `tail_ess` (the bulk and
-    tail effective sample sizes), and with a ladder `round_trips` (for each chain). How hard the peak search looks:
+    How strict the convergence tests are: `rhat` (R-hat below it, for every unknown), `precision` (the bulk effective sample
+    size, and the standard error of each standard deviation) and `tail_ess` (the tail effective sample size), and with a
+    ladder `round_trips` (for each chain). How hard the peak search looks:
     it makes the climbs that leave a peak reached from the share `smallest_peak` of starting draws the chance
     `miss_probability` of being missed by all of them (`climbs_needed`), and is not made above `search_limit` unknowns
     (decision 110). Only one climb for each process is made before the chains; the rest follow the first converged answer,
@@ -1198,13 +1201,14 @@ def _convergence(draws: np.ndarray, trips: int, n_rungs: int, precision: float, 
     tests = tests or _Tests()
     R, n, d = draws.shape
     names = names or tuple(f"z[{i}]" for i in range(d))
-    none = {"converged": False, "max_rhat": float("inf"), "min_ess": 0.0, "min_tail_ess": 0.0}
+    none = {"converged": False, "max_rhat": float("inf"), "min_ess": 0.0, "min_tail_ess": 0.0, "max_spread_error": float("inf")}
     if n < 4:
         return none | {"findings": [f"only {n} draws per chain"]} | ({} if counted is None else {"counted": int(np.sum(counted))})
     if counted is not None and np.sum(counted) < 4:
         return none | {"findings": [f"only {int(np.sum(counted))} of the {R * n} draws are counted"], "counted": int(np.sum(counted))}
     rhat, ess, tail = (split_rhat(draws), bulk_ess(draws), tail_ess(draws)) if counted is None else counted_diagnostics(draws, counted)
     rhat, ess, tail = np.where(np.isnan(rhat), np.inf, rhat), np.nan_to_num(ess, nan=0.0), np.nan_to_num(tail, nan=0.0)
+    spread = spread_error(draws, counted)
     need = (1.0 / precision) ** 2
     unmet = []
     if np.max(rhat) >= tests.rhat:
@@ -1214,6 +1218,9 @@ def _convergence(draws: np.ndarray, trips: int, n_rungs: int, precision: float, 
         unmet.append(f"bulk effective sample size {np.min(ess):.0f} for {names[int(np.argmin(ess))]} (want at least {need:.0f})")
     if np.min(tail) < tests.tail_ess:
         unmet.append(f"tail effective sample size {np.min(tail):.0f} for {names[int(np.argmin(tail))]} (want at least {tests.tail_ess:g})")
+    if np.max(spread) > precision:
+        unmet.append(f"the standard deviation of {names[int(np.argmax(spread))]} has a standard error of {np.max(spread):.1%} of itself (want at most "
+                     f"{precision:.1%}; {int(np.sum(spread > precision))} of {d} unknowns above)")
     if n_rungs > 1 and trips < tests.round_trips * R:
         unmet.append(f"{trips} round trips between the reference and the posterior (want at least {tests.round_trips * R})")
     wanted = None if arrivals is None else _arrivals_wanted(shares, len(arrivals), precision, tests.peak_arrivals)
@@ -1223,7 +1230,8 @@ def _convergence(draws: np.ndarray, trips: int, n_rungs: int, precision: float, 
         unmet.append(f"{int(arrivals[short])} arrivals from the reference in peak {short + 1} of the {len(arrivals)} that matter{share} (want at least "
                      f"{int(wanted[short])}; every peak: {', '.join(f'{int(a)} of {int(w)}' for a, w in zip(arrivals, wanted))}): until then the "
                      "weights between the peaks are not known to the precision asked")
-    return ({"converged": not unmet, "findings": unmet, "max_rhat": float(np.max(rhat)), "min_ess": float(np.min(ess)), "min_tail_ess": float(np.min(tail))}
+    return ({"converged": not unmet, "findings": unmet, "max_rhat": float(np.max(rhat)), "min_ess": float(np.min(ess)), "min_tail_ess": float(np.min(tail)),
+             "max_spread_error": float(np.max(spread))}
             | ({} if counted is None else {"counted": int(np.sum(counted))}) | ({} if wanted is None else {"peak_arrivals_wanted": wanted.tolist()}))
 
 
@@ -1721,9 +1729,10 @@ class _Sampler:
                 n_scans = rule.first_block()
                 continue
             verdict = rule.verdict(record.draws(), int(np.sum(np.asarray(track[2]))), len(betas), self.names, record.arrivals, record.shares())
-            log.info("sampling: %d draws per chain%s, largest R-hat %.3f, smallest effective sample size %.0f, %.0f s of sampling so far%s",
+            log.info("sampling: %d draws per chain%s, largest R-hat %.3f, smallest effective sample size %.0f, largest standard error of a standard "
+                     "deviation %.1f%% of it, %.0f s of sampling so far%s",
                      record.scans, f" ({verdict['counted']} draws counted, which the tests are on)" if "counted" in verdict else "",
-                     verdict["max_rhat"], verdict["min_ess"], time.monotonic() - began, "; converged" if verdict["converged"] else "")
+                     verdict["max_rhat"], verdict["min_ess"], 100.0 * verdict["max_spread_error"], time.monotonic() - began, "; converged" if verdict["converged"] else "")
             seen = max((h.get("peaks") or 0 for h in history), default=0)
             if len(betas) == 1 and seen >= 2:
                 # Chains without a ladder cannot weigh separate peaks, and chains that all ended in one peak would pass the
